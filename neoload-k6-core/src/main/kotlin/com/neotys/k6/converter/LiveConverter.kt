@@ -29,6 +29,8 @@ class LiveConverter {
         val signature: Long,
     ) {
         val userPathNames: List<String> get() = project.userPaths.map { it.name }
+        val scenarioNames: List<String> get() = project.scenarios.map { it.name }
+        val populationNames: List<String> get() = project.populations.map { it.name }
 
         /** Protocols used by a User Path: HTTP, KAFKA, SQL (empty if the path is unknown). */
         fun protocolsOf(userPathName: String): Set<Protocol> =
@@ -53,6 +55,41 @@ class LiveConverter {
         /** xk6-sql driver ids used by the script (postgres, mysql...). */
         val sqlDrivers: List<String> = emptyList(),
     )
+
+    /** The k6 scenario file of one NeoLoad scenario (Runtime view) plus its source map. */
+    data class LiveScenario(
+        val scenarioName: String,
+        val fileName: String,
+        val content: String,
+        val nodes: List<SourceNode>,
+        val warnings: List<String>,
+        /** Population names of the scenario, in order. */
+        val populationNames: List<String>,
+    )
+
+    /**
+     * Generates the runnable scenario file of [scenarioName] (imports of the User Path scripts,
+     * `options` with one k6 scenario per population, exec functions) with a source map.
+     * Throws [IllegalArgumentException] if the scenario does not exist.
+     */
+    fun convertScenario(loaded: LoadedProject, scenarioName: String): LiveScenario {
+        val project = loaded.project
+        val scenario = project.scenarios.find { it.name == scenarioName }
+            ?: throw IllegalArgumentException("Scenario '$scenarioName' not found in project '${project.name}'")
+        val context = com.neotys.k6.generator.ScenarioGenerator.Context(sourceMap = true)
+        val raw = com.neotys.k6.generator.ScenarioGenerator.generateScenarioFile(
+            scenario, project.slaProfiles, project.populations, emptyMap(), context,
+        )
+        val extracted = com.neotys.k6.generator.SourceMapExtractor.extract(raw)
+        return LiveScenario(
+            scenarioName = scenarioName,
+            fileName = "${com.neotys.k6.transform.SanitizeName.toFileName(scenarioName)}.js",
+            content = extracted.content,
+            nodes = extracted.nodes,
+            warnings = context.warnings,
+            populationNames = scenario.populations.map { it.name },
+        )
+    }
 
     /** Parses the project (native config.zip/repository.xml or as-code YAML). */
     fun load(projectDir: Path): LoadedProject {

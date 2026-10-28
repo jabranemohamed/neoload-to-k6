@@ -710,7 +710,7 @@ class K6LivePanel extends JPanel {
     // Rendering
     // =====================================================================
 
-    private static final class NodeRenderer extends DefaultTreeCellRenderer {
+    static final class NodeRenderer extends DefaultTreeCellRenderer {
         private final Map<String, Icon> icons = new HashMap<>();
 
         @Override
@@ -786,6 +786,17 @@ class K6LivePanel extends JPanel {
                 case "sql-connection-config": plug(g, SQL_BLUE); break;
                 case "sql-open": badge(g, SQL_BLUE, "DSN"); break;
                 case "sql-helpers": badge(g, SQL_BLUE, "fx"); break;
+                // Runtime (scenario) nodes
+                case "scenario": gear(g, ACCENT); break;
+                case "options": badge(g, ACCENT, "{ }"); break;
+                case "population": people(g, new Color(96, 125, 139)); break;
+                case "load-policy": chart(g, ACCENT); break;
+                case "duration-policy": clock(g); break;
+                case "start-stop": badge(g, new Color(121, 85, 72), "▶"); break;
+                case "thresholds": badge(g, new Color(200, 40, 40), "SLA"); break;
+                case "imports": badge(g, new Color(0, 51, 179), "im"); break;
+                case "exec-functions": case "exec": badge(g, new Color(122, 62, 157), "fn"); break;
+                case "lifecycle": badge(g, new Color(96, 125, 139), "S/T"); break;
                 default: badge(g, new Color(120, 120, 120), "•"); break;
             }
             g.dispose();
@@ -816,6 +827,27 @@ class K6LivePanel extends JPanel {
             g.setFont(new Font("SansSerif", Font.BOLD, text.length() > 2 ? 6 : text.length() > 1 ? 8 : 10));
             FontMetrics fm = g.getFontMetrics();
             g.drawString(text, 9 - fm.stringWidth(text) / 2, 8 + fm.getAscent() / 2 - 1);
+        }
+
+        /** Two heads: population. */
+        private static void people(Graphics2D g, Color c) {
+            g.setColor(c);
+            g.fillOval(3, 1, 6, 6);
+            g.fillRoundRect(1, 8, 10, 7, 4, 4);
+            g.setColor(c.brighter());
+            g.fillOval(10, 2, 5, 5);
+            g.fillRoundRect(9, 8, 8, 7, 4, 4);
+        }
+
+        /** Rising step chart: load variation policy. */
+        private static void chart(Graphics2D g, Color c) {
+            g.setColor(new Color(120, 120, 120));
+            g.drawLine(2, 14, 16, 14);
+            g.drawLine(2, 2, 2, 14);
+            g.setColor(c);
+            g.setStroke(new BasicStroke(2f));
+            int[] xs = {3, 6, 6, 10, 10, 15}; int[] ys = {12, 12, 8, 8, 4, 4};
+            g.drawPolyline(xs, ys, 6);
         }
 
         /** Gear: configuration block. */

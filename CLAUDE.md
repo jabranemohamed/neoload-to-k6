@@ -173,6 +173,23 @@ affichés dans l'arbre et teintés en permanence dans le code (`JsCodeView.Regio
 (`kafka-credentials`, `sql-credentials`) en ambre avec une clé dans la gouttière, car leur valeur n'est jamais
 copiée depuis NeoLoad et doit être fournie par `__ENV` au lancement.
 
+#### Onglet « K6 » de la vue Runtime (scénarios)
+
+La vue **Runtime** reçoit aussi un onglet **K6**, après **Runtime Users** (`K6RuntimeTabInjector`,
+`K6ScenarioPanel`). Il convertit le scénario NeoLoad choisi en **fichier de scénario k6 exécutable**
+(`scenarios/<scenario>.js`, aussi produit par l'export CLI) :
+
+- `import * as path_x from '../scripts/<parcours>.js'` pour chaque parcours des populations ;
+- `export const options = { scenarios: { <population>: { exec, executor, … } } }` : une population =
+  un scénario k6 (voir le tableau « Ce qui est converti ») ;
+- `export function <population>(data)` qui appelle le parcours (choix aléatoire pondéré si la
+  population répartit plusieurs parcours), `setup()`/`teardown()` qui enchaînent les Init/End des parcours.
+
+L'arbre de gauche reprend le scénario : populations (charge, durée, délais de démarrage/arrêt), imports,
+fonctions, cycle de vie ; cliquer une population ou une politique surligne ses lignes, chaque bloc de
+population est teinté. La sélection d'une population dans la table **Populations** de NeoLoad (ou d'un
+scénario dans la liste) est reprise dans l'onglet.
+
 #### Canal de debug (sans piloter l'écran)
 
 Le plugin lit toutes les 2 s le fichier `~/.neotys/neoload-k6-cmd.request` (une commande par ligne, le
@@ -183,6 +200,11 @@ tab | tab-kafka | tab-sql             # sélectionne l'onglet K6, K6 Kafka ou K6
 tab-userpaths                         # revient sur User Paths
 select Parcours|Actions|Tx|/api/x     # sélectionne un nœud de l'arbre NeoLoad (libellés séparés par |)
 k6select Configuration Kafka|TLS      # sélectionne un nœud de l'arbre du panneau K6 affiché
+view-design | view-runtime            # clique Design / Runtime dans la navigation principale
+tab-runtime                           # sélectionne l'onglet K6 de la vue Runtime
+rtscenario Scenario_Charge            # sélectionne un scénario dans la liste NeoLoad de la vue Runtime
+rtpop Pop_Clients                     # sélectionne une population dans la table NeoLoad de la vue Runtime
+rtselect Pop_Clients|Charge constante # sélectionne un nœud de l'arbre de l'onglet K6 Runtime
 capture                               # écrit ~/.neotys/neoload-k6-capture.png (rendu de la fenêtre)
 ```
 
@@ -256,8 +278,14 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | Custom Action | Commenté avec warning |
 | Server | `const BASE_URL_* = __ENV.BASE_URL_* \|\| 'https://...'` |
 | Variable fichier CSV | `SharedArray` + `get_<var>()` (ligne courante), CSV copié dans `data/` |
-| Scénario constant | `executor: 'constant-vus'` |
-| Scénario rampup | `executor: 'ramping-vus'` |
+| Population (Runtime) | un scénario k6 `<population>: { exec: '<population>', … }` + `export function <population>(data)` appelant le(s) parcours (répartition pondérée) |
+| Charge constante + durée « par temps » | `executor: 'constant-vus'`, `vus`, `duration` |
+| Charge constante + durée « par itération » | `executor: 'per-vu-iterations'`, `vus`, `iterations` |
+| Durée « sans limite » | `duration: __ENV.DURATION \|\| '1h'` + avertissement |
+| Ramp-up | `executor: 'ramping-vus'`, `startVUs`, `stages` (montée calculée depuis +N VU toutes les X, puis palier jusqu'à la fin de la durée) |
+| Pics | `ramping-vus` avec un cycle de `stages` min/max répété sur la durée |
+| Charge personnalisée | `ramping-vus` avec une stage par point |
+| Délai de démarrage / d'arrêt | `startTime` / `gracefulStop` |
 | SLA Profile | `options.thresholds` |
 
 ### Optimisations appliquées
@@ -422,6 +450,8 @@ neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 ├── NeoLoadK6Agent.java         # Java Agent (premain)
 ├── NeoLoadGuiInjector.java     # Injection Swing (menus, dialogs, tree popup)
 ├── K6DesignTabInjector.java    # Onglets K6 / K6 Kafka / K6 SQL dans le JTabbedPane Design + sync sélection + canal de debug
+├── K6RuntimeTabInjector.java   # Onglet K6 dans le JTabbedPane Runtime + sync liste scénarios / table populations
+├── K6ScenarioPanel.java        # Panneau Runtime : combo scénario, arbre populations/politiques, fichier de scénario k6
 ├── K6LivePanel.java            # Panneau : combo parcours, arbre NeoLoad, code K6, avertissements
 └── JsCodeView.java             # Vue code JS (coloration, numéros de ligne, surlignage de plage)
 
@@ -441,8 +471,8 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 35 tests couvrent : parsers (YAML + XML natif, actions avancées SQL/Kafka), générateurs (HTTP, Kafka SASL/Avro, SQL),
-# optimiseur, pipeline, LiveConverter/source map/protocoles
+# 38 tests couvrent : parsers (YAML + XML natif, actions avancées SQL/Kafka, scenario.xml), générateurs (HTTP, Kafka SASL/Avro, SQL,
+# scénarios Runtime), optimiseur, pipeline, LiveConverter/source map/protocoles
 ```
 
 ### Ajouter un nouveau type d'extracteur

@@ -15,7 +15,22 @@ data class PopulationPolicy(
     val loadPolicy: LoadPolicy,
     val rampup: String? = null,
     val duration: String? = null,
+    /** NeoLoad "Duration Policy" of the population (no limit / by iteration / by time). */
+    val durationPolicy: DurationPolicy = if (duration != null) ByTime(duration) else NoLimit,
+    /** Start delay (k6 startTime), e.g. "30s"; null = immediate. */
+    val startDelay: String? = null,
+    /** Stop delay (k6 gracefulStop), e.g. "60s"; null = k6 default. */
+    val stopDelay: String? = null,
 )
+
+/** NeoLoad Runtime → Duration Policy. */
+sealed interface DurationPolicy
+/** "No limit (Stop manually)". */
+data object NoLimit : DurationPolicy
+/** "By Iteration": every VU runs [iterations] iterations. */
+data class ByIterations(val iterations: Int) : DurationPolicy
+/** "By Time": the population runs for [duration] (k6 duration string). */
+data class ByTime(val duration: String) : DurationPolicy
 
 sealed interface LoadPolicy
 

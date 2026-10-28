@@ -212,7 +212,7 @@ class ConversionPipeline {
                     )
                     if (filteredScenario != null && filteredScenario.populations.isNotEmpty()) {
                         val scenarioContent = ScenarioGenerator.generateScenarioFile(
-                            filteredScenario, project.slaProfiles
+                            filteredScenario, project.slaProfiles, project.populations
                         )
                         val scenarioFileName = "${SanitizeName.toFileName(userPath.name)}-scenario.js"
                         writer.writeScenario(scenarioFileName, scenarioContent)
@@ -222,7 +222,7 @@ class ConversionPipeline {
             } else {
                 // Exporting ALL User Paths → one combined scenario file with all populations
                 val scenarioContent = ScenarioGenerator.generateScenarioFile(
-                    scenario, project.slaProfiles
+                    scenario, project.slaProfiles, project.populations
                 )
                 writer.writeScenario("all-scenarios.js", scenarioContent)
                 generatedFiles.add("scenarios/all-scenarios.js")

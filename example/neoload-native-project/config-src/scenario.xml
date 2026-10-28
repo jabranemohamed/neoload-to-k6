@@ -234,4 +234,35 @@
 <!--****** START DEBUG POLICY ******-->
 <debug-policy mode="0"/>
 </scenario>
+<scenario postMonitoringTime="-1" preMonitoringTime="-1" slaProfileEnabled="false" traceVariables="true" uid="Scenario_Montee_En_Charge" virtualUsersStates="true">
+<description>Montée en charge : ramp-up sur la commande (2 → 20 VU, +2 toutes les 30 s pendant 10 min), pics sur Kafka, 20 itérations par VU sur SQL avec démarrage différé.</description>
+<population-policy name="Pop_Clients">
+<duration-policy-entry iterations="1" time="600" timeUnit="0" type="2"/>
+<volume-policy-entry>
+<rampup-volume-policy delayIncrement="30.0" delayTypeIncrement="1" initialUserNumber="2" iterationNumber="1" maxUserNumber="20" userIncrement="2"/>
+</volume-policy-entry>
+<start-stop-policy-entry start-delay="0" start-type="0" stop-delay="60000" stop-type="0"/>
+<runtime-policy continueOnError="true" thinktimePolicy="0" thinktimeValue="5000" vuStartDelay="0" vuStartMode="0"/>
+<lg-hosts/>
+</population-policy>
+<population-policy name="Pop_Kafka">
+<duration-policy-entry iterations="1" time="4" timeUnit="1" type="2"/>
+<volume-policy-entry>
+<peaks-volume-policy defaultDelay="60.0" defaultDelayType="1" defaultUserNumber="1" iterationNumber="1" peakDelay="1.0" peakDelayType="2" peakUserNumber="5" startPoint="0"/>
+</volume-policy-entry>
+<start-stop-policy-entry start-delay="0" start-type="0" stop-delay="60000" stop-type="0"/>
+<runtime-policy continueOnError="true" thinktimePolicy="0" thinktimeValue="5000" vuStartDelay="0" vuStartMode="0"/>
+<lg-hosts/>
+</population-policy>
+<population-policy name="Pop_SQL">
+<duration-policy-entry iterations="20" time="0" timeUnit="0" type="1"/>
+<volume-policy-entry>
+<constant-volume-policy iterationNumber="20" userNumber="3"/>
+</volume-policy-entry>
+<start-stop-policy-entry start-delay="30000" start-type="0" stop-delay="60000" stop-type="0"/>
+<runtime-policy continueOnError="true" thinktimePolicy="0" thinktimeValue="5000" vuStartDelay="0" vuStartMode="0"/>
+<lg-hosts/>
+</population-policy>
+<debug-policy mode="0"/>
+</scenario>
 </scenarios>

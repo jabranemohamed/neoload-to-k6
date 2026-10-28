@@ -53,6 +53,7 @@ final class K6DesignTabInjector {
         }
         tryInject();
         hookTrees();
+        K6RuntimeTabInjector.install(f);
         if (ensureTimer == null) {
             ensureTimer = new Timer(2000, e -> ensure());
             ensureTimer.setRepeats(true);
@@ -71,6 +72,7 @@ final class K6DesignTabInjector {
                 updateOverlay();
             }
             hookTrees();
+            K6RuntimeTabInjector.ensure();
             handleDebugRequests();
         } catch (Throwable t) {
             NeoLoadK6Agent.log("K6 tab ensure() error: " + t);
@@ -224,9 +226,9 @@ final class K6DesignTabInjector {
         NeoLoadK6Agent.log("✅ K6 tabs inserted at index " + (idx + 1) + " of " + tabTitles(tp));
     }
 
-    private static boolean isOurs(Component c) {
+    static boolean isOurs(Component c) {
         for (K6LivePanel p : panels) if (SwingUtilities.isDescendingFrom(c, p)) return true;
-        return false;
+        return K6RuntimeTabInjector.isOurs(c);
     }
 
     /** The K6 panel currently displayed, if any. */
@@ -463,6 +465,8 @@ final class K6DesignTabInjector {
     //   tab | tab-kafka | tab-sql   select a K6 tab     tab-userpaths     back to User Paths
     //   select A|B|C      select a node of NeoLoad's User Path tree by labels (e.g. MyPath|Actions|Tx|/login)
     //   k6select A|B      select a node of the displayed K6 panel's own tree (e.g. Configuration Kafka|Identifiants SASL)
+    //   view-design | view-runtime | view-results   click NeoLoad's main navigation buttons
+    //   tab-runtime       select the K6 tab of the Runtime view      rtselect Pop|Charge   select in its tree
     //   capture           write ~/.neotys/neoload-k6-capture.png
     // =====================================================================
 
@@ -504,6 +508,8 @@ final class K6DesignTabInjector {
                     if (showing != null) showing.selectByNames(java.util.Arrays.asList(c.substring(9).split("\\|")));
                 } else if (c.equals("capture")) {
                     capture();
+                } else if (!K6RuntimeTabInjector.handleDebug(c)) {
+                    NeoLoadK6Agent.log("K6 tab: unknown debug command: " + c);
                 }
                 NeoLoadK6Agent.log("K6 tab: debug command done: " + c);
             } catch (Throwable t) {

@@ -58,8 +58,15 @@ k6 run --env DB_PIZZADB_DSN="postgres://$(whoami)@localhost:5432/pizzadb?sslmode
 
 Variables : constantes `login`, `password` ; nombres aléatoires `maxCalories` (600–1200),
 `stars` (1–5) ; fichier `ingredients` (colonne `name`, `variables/ingredients.csv`).
-Populations `Pop_Clients`, `Pop_Kafka`, `Pop_SQL` (une par parcours), scénario `Scenario_Charge`
-(10 VU constants sur la commande, 2 VU sur Kafka et SQL, 5 min).
+Populations `Pop_Clients`, `Pop_Kafka`, `Pop_SQL` (une par parcours). Deux scénarios (vue **Runtime**,
+onglet **K6** de cette vue pour la conversion en `options` k6) :
+
+| Scénario | Population | Politique NeoLoad | Équivalent k6 |
+|---|---|---|---|
+| `Scenario_Charge` | les trois | charge constante (10 / 2 / 2 VU), 5 min, délai d'arrêt 1 min | `constant-vus` + `duration: '5m'` + `gracefulStop: '1m'` |
+| `Scenario_Montee_En_Charge` | `Pop_Clients` | ramp-up 2 → 20 VU, +2 toutes les 30 s, 10 min | `ramping-vus`, `stages` (montée 270 s puis palier) |
+| | `Pop_Kafka` | pics : 1 VU pendant 60 s puis 5 VU pendant 1 min, 4 min | `ramping-vus`, cycles de `stages` |
+| | `Pop_SQL` | 3 VU, 20 itérations par VU, démarrage différé 30 s | `per-vu-iterations` + `iterations: 20` + `startTime: '30s'` |
 
 ## Ouvrir dans NeoLoad
 

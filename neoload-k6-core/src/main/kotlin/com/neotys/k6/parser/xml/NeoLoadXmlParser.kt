@@ -1012,26 +1012,37 @@ class NeoLoadXmlParser {
             if (uid.isEmpty()) return@forEachElement
 
             val slaProfileName = scenarioEl.getAttribute("slaProfileName").ifEmpty { null }
+            val description = getDescriptionText(scenarioEl)
 
             val populationPolicies = mutableListOf<PopulationPolicy>()
             forEachChildElement(scenarioEl, "population-policy") { popEl ->
                 val popName = popEl.getAttribute("name")
                 if (popName.isEmpty()) return@forEachChildElement
 
-                val durationPolicy = parseDurationPolicy(popEl)
+                val durationPolicy = parseDurationPolicyEntry(popEl)
                 val loadPolicy = parseVolumePolicy(popEl, ctx)
+                var startDelay: String? = null
+                var stopDelay: String? = null
+                forEachChildElement(popEl, "start-stop-policy-entry") { el ->
+                    startDelay = el.getAttribute("start-delay").toLongOrNull()?.takeIf { it > 0 }?.let { formatMillis(it) }
+                    stopDelay = el.getAttribute("stop-delay").toLongOrNull()?.takeIf { it > 0 }?.let { formatMillis(it) }
+                }
 
                 if (loadPolicy != null) {
                     populationPolicies.add(PopulationPolicy(
                         name = popName,
                         loadPolicy = loadPolicy,
-                        duration = durationPolicy,
+                        duration = (durationPolicy as? ByTime)?.duration,
+                        durationPolicy = durationPolicy,
+                        startDelay = startDelay,
+                        stopDelay = stopDelay,
                     ))
                 }
             }
 
             scenarios.add(Scenario(
                 name = uid,
+                description = description,
                 slaProfile = slaProfileName,
                 populations = populationPolicies,
             ))
@@ -1041,33 +1052,47 @@ class NeoLoadXmlParser {
     }
 
     /**
-     * Parses duration-policy-entry from a population-policy element.
-     * type: 0=unbounded, 1=time-based, 2=iteration-based
+     * Parses duration-policy-entry from a population-policy element, as NeoLoad 2024+ writes it:
+     * type 0 = "No limit (stop manually)", 1 = "By iteration" (iterations attr),
+     * 2 = "By time" (time attr, timeUnit 0 = seconds, 1 = minutes, 2 = hours).
+     * A 5-minute population is written time="300" timeUnit="0" type="2".
      */
-    private fun parseDurationPolicy(popEl: Element): String? {
-        var result: String? = null
+    private fun parseDurationPolicyEntry(popEl: Element): DurationPolicy {
+        var result: DurationPolicy = NoLimit
         forEachChildElement(popEl, "duration-policy-entry") { durationEl ->
-            val type = durationEl.getAttribute("type")
-            when (type) {
-                "1" -> {
-                    // Time-based
-                    val timeValue = durationEl.getAttribute("time").toLongOrNull() ?: 0
-                    val timeUnit = durationEl.getAttribute("timeUnit")
-                    result = when (timeUnit) {
-                        "0" -> "${timeValue / 1000}s"     // milliseconds → seconds
-                        "1" -> "${timeValue}s"            // seconds
-                        "2" -> "${timeValue}m"            // minutes
-                        else -> "${timeValue}s"
-                    }
-                }
+            when (durationEl.getAttribute("type")) {
+                "1" -> result = ByIterations(durationEl.getAttribute("iterations").toIntOrNull()?.coerceAtLeast(1) ?: 1)
                 "2" -> {
-                    // Iteration-based — no direct K6 duration equivalent
-                    result = null
+                    val timeValue = durationEl.getAttribute("time").toLongOrNull() ?: 0
+                    val seconds = when (durationEl.getAttribute("timeUnit")) {
+                        "1" -> timeValue * 60
+                        "2" -> timeValue * 3600
+                        else -> timeValue
+                    }
+                    result = ByTime(formatSeconds(seconds))
                 }
+                else -> result = NoLimit
             }
         }
         return result
     }
+
+    /** Backward-compatible helper: the duration of a "By time" policy, else null. */
+    private fun parseDurationPolicy(popEl: Element): String? = (parseDurationPolicyEntry(popEl) as? ByTime)?.duration
+
+    private fun formatSeconds(seconds: Long): String {
+        val h = seconds / 3600
+        val m = (seconds % 3600) / 60
+        val sec = seconds % 60
+        val sb = StringBuilder()
+        if (h > 0) sb.append(h).append('h')
+        if (m > 0) sb.append(m).append('m')
+        if (sec > 0 || sb.isEmpty()) sb.append(sec).append('s')
+        return sb.toString()
+    }
+
+    private fun formatMillis(millis: Long): String =
+        if (millis % 1000 == 0L) formatSeconds(millis / 1000) else "${millis}ms"
 
     /**
      * Parses volume-policy-entry to extract the load policy
@@ -1091,11 +1116,18 @@ class NeoLoadXmlParser {
                 val initialUsers = el.getAttribute("initialUserNumber").toIntOrNull() ?: 0
                 val maxUsers = el.getAttribute("maxUserNumber").toIntOrNull() ?: 10
                 val userIncrement = el.getAttribute("userIncrement").toIntOrNull() ?: 1
-                val delayIncrement = el.getAttribute("delayIncrement").toIntOrNull() ?: 10
+                // NeoLoad writes the delay as a float ("5.0")
+                val delayIncrement = el.getAttribute("delayIncrement").toDoubleOrNull()?.toInt() ?: 10
+                // NeoLoad 2024+ unit codes (verified in the GUI): 1 = seconds, 2 = minutes, 3 = iterations;
+                // 0 is a legacy value that NeoLoad computes as seconds
                 val delayType = el.getAttribute("delayTypeIncrement")
                 val incrementEvery = when (delayType) {
-                    "0" -> "${delayIncrement}s"  // seconds
-                    "1" -> "${delayIncrement}m"  // minutes
+                    "0", "1" -> "${delayIncrement}s"
+                    "2" -> "${delayIncrement}m"
+                    "3" -> {
+                        ctx.warn("Population '${popEl.getAttribute("name")}': ramp-up step every $delayIncrement iteration(s) has no k6 equivalent — approximated as ${delayIncrement * 10}s")
+                        "${delayIncrement * 10}s"
+                    }
                     else -> "${delayIncrement}s"
                 }
                 loadPolicy = RampupLoad(
@@ -1111,15 +1143,17 @@ class NeoLoadXmlParser {
             forEachChildElement(volumeEl, "peaks-volume-policy") { el ->
                 val defaultUsers = el.getAttribute("defaultUserNumber").toIntOrNull() ?: 1
                 val peakUsers = el.getAttribute("peakUserNumber").toIntOrNull() ?: 10
-                val defaultDelay = el.getAttribute("defaultDelay").toIntOrNull() ?: 5
-                val peakDelay = el.getAttribute("peakDelay").toIntOrNull() ?: 1
+                val defaultDelay = el.getAttribute("defaultDelay").toDoubleOrNull()?.toInt() ?: 5
+                val peakDelay = el.getAttribute("peakDelay").toDoubleOrNull()?.toInt() ?: 1
                 val defaultDelayType = el.getAttribute("defaultDelayType")
                 val peakDelayType = el.getAttribute("peakDelayType")
                 val startPoint = el.getAttribute("startPoint")
 
+                // unit codes: 1 = seconds, 2 = minutes, 3 = hours (0 = legacy, seconds)
                 fun delayToString(delay: Int, delayType: String): String = when (delayType) {
-                    "0" -> "${delay}s"
-                    "1" -> "${delay}m"
+                    "0", "1" -> "${delay}s"
+                    "2" -> "${delay}m"
+                    "3" -> "${delay}h"
                     else -> "${delay}s"
                 }
 
