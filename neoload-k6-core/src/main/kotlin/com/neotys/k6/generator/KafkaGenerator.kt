@@ -7,7 +7,9 @@ import com.neotys.k6.transform.SanitizeName
  * Generates xk6-kafka v2.1.0 code for Kafka steps (NeoLoad KafkaSendAction).
  *
  * Producers are declared once at module scope (init context) per unique
- * (bootstrapServers, topic) pair, then reused by every produce() call.
+ * (bootstrapServers, topic) pair, then reused by every produce() call. SASL / TLS settings
+ * and the schema registry (Avro) come from the NeoLoad action parameters; secrets are never
+ * copied in the script (KAFKA_SASL_PASSWORD, KAFKA_CA_PEM environment variables).
  * Requires a k6 binary built with the extension:
  *   CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0
  */
@@ -45,9 +47,12 @@ object KafkaGenerator {
         return result
     }
 
+    /** True if the User Path publishes to Kafka. */
+    fun usesKafka(userPath: UserPath): Boolean = collectKafkaSteps(userPath).isNotEmpty()
+
     /**
      * Generates module-scope declarations: broker constants (with __ENV override),
-     * a SchemaRegistry instance for string serdes, and one Producer per unique
+     * SASL/TLS configuration, SchemaRegistry instances and one Producer per unique
      * (bootstrapServers, topic) pair. Registers producer names in the context.
      */
     fun generateDeclarations(
@@ -71,7 +76,58 @@ object KafkaGenerator {
             builder.line("const $constName = (__ENV.$constName || '${escapeJs(bootstrap)}').split(',');")
         }
 
-        builder.line("const schemaRegistry = new SchemaRegistry();")
+        // Security: SASL / TLS (shared by every producer of the script)
+        val secured = kafkaSteps.firstOrNull { it.usesSasl || it.usesTls }
+        var saslConst: String? = null
+        var tlsConst: String? = null
+        if (secured != null) {
+            if (secured.usesSasl) {
+                saslConst = "KAFKA_SASL"
+                val algorithm = saslAlgorithm(secured.saslMechanism)
+                context.imports.needKafkaConstant(algorithm)
+                builder.line("const KAFKA_SASL_USERNAME = __ENV.KAFKA_SASL_USERNAME || '${escapeJs(secured.saslUsername ?: "")}';")
+                builder.line("const KAFKA_SASL_PASSWORD = __ENV.KAFKA_SASL_PASSWORD || ''; // not copied from NeoLoad (sasl.jaas.config): set KAFKA_SASL_PASSWORD")
+                builder.line("const $saslConst = { username: KAFKA_SASL_USERNAME, password: KAFKA_SASL_PASSWORD, algorithm: $algorithm };")
+                if (secured.saslPassword != null) {
+                    context.warnings.add("Kafka: SASL password not copied in the script — set KAFKA_SASL_PASSWORD at run time (mechanism ${secured.saslMechanism ?: "PLAIN"})")
+                }
+            }
+            if (secured.usesTls) {
+                tlsConst = "KAFKA_TLS"
+                context.imports.needKafkaConstant("TLS_1_2")
+                if (secured.sslTruststoreLocation != null) {
+                    builder.comment("NeoLoad truststore: ${secured.sslTruststoreLocation} (JKS). Export the CA to PEM for k6:")
+                    builder.comment("  keytool -exportcert -rfc -keystore <truststore.jks> -alias <alias> -file kafka-ca.pem")
+                }
+                builder.line("const KAFKA_CA_PEM = __ENV.KAFKA_CA_PEM || ''; // path of the CA certificate (PEM); empty = system CAs")
+                builder.line("const $tlsConst = {")
+                builder.line("  enableTls: true,")
+                builder.line("  insecureSkipTlsVerify: (__ENV.KAFKA_TLS_INSECURE || 'false') === 'true',")
+                builder.line("  minVersion: TLS_1_2,")
+                builder.line("  ...(KAFKA_CA_PEM ? { serverCaPem: KAFKA_CA_PEM } : {}),")
+                builder.line("};")
+            }
+        }
+
+        // Schema registry: one instance per URL (plain one for string serdes when none is configured)
+        val registryConstMap = mutableMapOf<String?, String>()
+        val registryUrls = kafkaSteps.map { it.schemaRegistryUrl }.distinct()
+        registryUrls.forEachIndexed { index, url ->
+            if (url == null) {
+                registryConstMap[null] = "schemaRegistry"
+                builder.line("const schemaRegistry = new SchemaRegistry();")
+            } else {
+                val constName = if (registryUrls.filterNotNull().size == 1) "schemaRegistry" else "schemaRegistry${index + 1}"
+                registryConstMap[url] = constName
+                val envName = if (constName == "schemaRegistry") "SCHEMA_REGISTRY_URL" else "SCHEMA_REGISTRY_URL_${index + 1}"
+                builder.line("const $envName = __ENV.$envName || '${escapeJs(url)}';")
+                val opts = mutableListOf("url: $envName")
+                if (tlsConst != null && url.startsWith("https", ignoreCase = true)) opts.add("tls: $tlsConst")
+                if (saslConst != null) opts.add("basicAuth: { username: KAFKA_SASL_USERNAME, password: KAFKA_SASL_PASSWORD }")
+                builder.line("const $constName = new SchemaRegistry({ ${opts.joinToString(", ")} });")
+            }
+        }
+        if (registryConstMap.isEmpty()) builder.line("const schemaRegistry = new SchemaRegistry();")
 
         // One Producer per unique (bootstrapServers, topic) pair
         val usedNames = mutableSetOf<String>()
@@ -86,10 +142,26 @@ object KafkaGenerator {
                 suffix++
             }
             context.kafkaProducerMap[producerKey] = producerName
+            context.kafkaRegistryMap[producerKey] = registryConstMap[step.schemaRegistryUrl] ?: registryConstMap[null] ?: "schemaRegistry"
 
             builder.line("const $producerName = new Producer({")
             builder.line("  brokers: ${brokerConstMap[step.bootstrapServers]},")
             builder.line("  topic: '${escapeJs(step.topic)}',")
+            step.acks?.let { acks ->
+                val v = when (acks.lowercase()) { "all" -> "-1"; else -> acks.toIntOrNull()?.toString() }
+                if (v != null) builder.line("  requiredAcks: $v,")
+            }
+            step.compressionType?.let { comp ->
+                val codec = when (comp.lowercase()) {
+                    "gzip" -> "CODEC_GZIP"; "snappy" -> "CODEC_SNAPPY"; "lz4" -> "CODEC_LZ4"; "zstd" -> "CODEC_ZSTD"; else -> null
+                }
+                if (codec != null) {
+                    context.imports.needKafkaConstant(codec)
+                    builder.line("  compression: $codec,")
+                }
+            }
+            if (saslConst != null && (step.usesSasl || step.usesTls)) builder.line("  sasl: $saslConst,")
+            if (tlsConst != null && step.usesTls) builder.line("  tls: $tlsConst,")
             builder.line("});")
         }
     }
@@ -105,16 +177,40 @@ object KafkaGenerator {
             context.warnings.add("Kafka step '${step.name}': producer declaration missing")
             return
         }
+        val registry = context.kafkaRegistryMap[producerKey(step)] ?: "schemaRegistry"
 
         builder.comment("Kafka: ${step.name} → topic '${step.topic}'")
         builder.line("$producerName.produce({")
         builder.line("  messages: [{")
         step.key?.let { key ->
             val keyExpr = context.variableInliner.resolveString(key).toJsLiteral()
-            builder.line("    key: schemaRegistry.serialize({ data: $keyExpr, schemaType: SCHEMA_TYPE_STRING }),")
+            if (step.usesAvroKey) {
+                context.imports.needKafkaConstant("SCHEMA_TYPE_AVRO")
+                val subject = step.keySchema ?: "${step.topic}-key"
+                builder.line("    key: $registry.serialize({ data: JSON.parse($keyExpr), schema: $registry.getSchema({ subject: '${escapeJs(subject)}' }), schemaType: SCHEMA_TYPE_AVRO }),")
+            } else {
+                builder.line("    key: $registry.serialize({ data: $keyExpr, schemaType: SCHEMA_TYPE_STRING }),")
+            }
         }
         val valueExpr = context.variableInliner.resolveString(step.value).toJsLiteral()
-        builder.line("    value: schemaRegistry.serialize({ data: $valueExpr, schemaType: SCHEMA_TYPE_STRING }),")
+        if (step.usesAvroValue) {
+            context.imports.needKafkaConstant("SCHEMA_TYPE_AVRO")
+            val subject = step.valueSchema ?: "${step.topic}-value"
+            builder.line("    value: $registry.serialize({")
+            builder.line("      data: JSON.parse($valueExpr),")
+            builder.line("      schema: $registry.getSchema({ subject: '${escapeJs(subject)}' }), // latest version from the registry")
+            builder.line("      schemaType: SCHEMA_TYPE_AVRO,")
+            builder.line("    }),")
+        } else {
+            builder.line("    value: $registry.serialize({ data: $valueExpr, schemaType: SCHEMA_TYPE_STRING }),")
+        }
+        if (step.headers.isNotEmpty()) {
+            builder.line("    headers: {")
+            for ((k, v) in step.headers) {
+                builder.line("      '${escapeJs(k)}': ${context.variableInliner.resolveString(v).toJsLiteral()},")
+            }
+            builder.line("    },")
+        }
         builder.line("  }],")
         builder.line("});")
     }
@@ -128,6 +224,15 @@ object KafkaGenerator {
         for (producerName in context.kafkaProducerMap.values) {
             builder.line("$producerName.close();")
         }
+    }
+
+    /** NeoLoad sasl.mechanism → xk6-kafka SASL_MECHANISMS constant. */
+    fun saslAlgorithm(mechanism: String?): String = when (mechanism?.trim()?.uppercase()?.replace('_', '-')) {
+        "SCRAM-SHA-256" -> "SASL_SCRAM_SHA256"
+        "SCRAM-SHA-512" -> "SASL_SCRAM_SHA512"
+        "GSSAPI" -> "SASL_GSSAPI"
+        "AWS-MSK-IAM", "AWS-IAM" -> "SASL_AWS_IAM"
+        else -> "SASL_PLAIN"
     }
 
     private fun producerKey(step: KafkaSendStep): String = "${step.bootstrapServers}|${step.topic}"

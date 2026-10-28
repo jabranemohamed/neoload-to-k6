@@ -42,6 +42,10 @@ data class GeneratorContext(
     val commonHeaders: MutableMap<String, String> = mutableMapOf(),
     /** Maps "bootstrapServers|topic" → Kafka producer constant name (xk6-kafka v2) */
     val kafkaProducerMap: MutableMap<String, String> = mutableMapOf(),
+    /** Maps "bootstrapServers|topic" → SchemaRegistry constant used by that producer */
+    val kafkaRegistryMap: MutableMap<String, String> = mutableMapOf(),
+    /** Maps NeoLoad SQL connection name → xk6-sql database handle (db_<name>) */
+    val sqlConnectionMap: MutableMap<String, String> = mutableMapOf(),
     /** Unique-suffix counters for generated local variables (e.g. while-loop counters) */
     val nameCounters: MutableMap<String, Int> = mutableMapOf(),
     /** Emit source-map marker comments around every NeoLoad element (see SourceMapMarkers) */

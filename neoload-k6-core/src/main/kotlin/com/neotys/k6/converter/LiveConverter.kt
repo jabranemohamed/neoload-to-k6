@@ -1,8 +1,10 @@
 package com.neotys.k6.converter
 
 import com.neotys.k6.generator.K6Generator
+import com.neotys.k6.generator.KafkaGenerator
 import com.neotys.k6.generator.SourceNode
-import com.neotys.k6.model.NeoLoadProject
+import com.neotys.k6.generator.SqlGenerator
+import com.neotys.k6.model.*
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.io.path.extension
@@ -27,15 +29,29 @@ class LiveConverter {
         val signature: Long,
     ) {
         val userPathNames: List<String> get() = project.userPaths.map { it.name }
+
+        /** Protocols used by a User Path: HTTP, KAFKA, SQL (empty if the path is unknown). */
+        fun protocolsOf(userPathName: String): Set<Protocol> =
+            project.userPaths.find { it.name == userPathName }?.let { protocolsOf(it) } ?: emptySet()
+
+        /** Names of the User Paths using [protocol], in project order. */
+        fun userPathsUsing(protocol: Protocol): List<String> =
+            project.userPaths.filter { protocol in protocolsOf(it) }.map { it.name }
     }
 
+    enum class Protocol { HTTP, KAFKA, SQL }
+
     /** The K6 script of one User Path plus the NeoLoad element → K6 lines mapping. */
+
     data class LiveScript(
         val userPathName: String,
         val fileName: String,
         val content: String,
         val nodes: List<SourceNode>,
         val warnings: List<String>,
+        val protocols: Set<Protocol> = emptySet(),
+        /** xk6-sql driver ids used by the script (postgres, mysql...). */
+        val sqlDrivers: List<String> = emptyList(),
     )
 
     /** Parses the project (native config.zip/repository.xml or as-code YAML). */
@@ -77,7 +93,35 @@ class LiveConverter {
             content = script.content,
             nodes = script.sourceMap,
             warnings = script.warnings,
+            protocols = protocolsOf(userPath),
+            sqlDrivers = script.sqlDrivers,
         )
+    }
+
+    companion object {
+        /** Protocols used by a User Path (HTTP if it has at least one request). */
+        fun protocolsOf(userPath: UserPath): Set<Protocol> {
+            val result = linkedSetOf<Protocol>()
+            if (hasRequest(userPath)) result.add(Protocol.HTTP)
+            if (KafkaGenerator.usesKafka(userPath)) result.add(Protocol.KAFKA)
+            if (SqlGenerator.usesSql(userPath)) result.add(Protocol.SQL)
+            return result
+        }
+
+        private fun hasRequest(userPath: UserPath): Boolean {
+            fun scan(steps: List<Step>): Boolean = steps.any { step ->
+                when (step) {
+                    is RequestStep -> true
+                    is TransactionStep -> scan(step.transaction.steps)
+                    is LoopStep -> scan(step.loop.steps)
+                    is WhileStep -> scan(step.whileLoop.steps)
+                    is IfStep -> scan(step.ifThenElse.then.steps) || (step.ifThenElse.elseContainer?.let { scan(it.steps) } ?: false)
+                    is SwitchStep -> step.switch.cases.any { scan(it.steps) } || (step.switch.defaultCase?.let { scan(it.steps) } ?: false)
+                    else -> false
+                }
+            }
+            return (userPath.init?.let { scan(it.steps) } ?: false) || scan(userPath.actions.steps) || (userPath.end?.let { scan(it.steps) } ?: false)
+        }
     }
 
     /**

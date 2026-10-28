@@ -2613,6 +2613,103 @@
     <header name="Accept" value="application/json"/>
     <record-html-infos extractorRegExp="false" htmlType="0"/>
 </http-action>
+<!-- Requêtes du parcours Kafka (copies : un élément NeoLoad n'appartient qu'à un seul conteneur) -->
+<http-action actionType="1" contentType="application/json" extractorInjectPathPolicy="2"
+    extractorPathPolicy="1" followRedirects="true" generatedByClient="false"
+    linkExtractorSeveralMatchOccurrence="1" linkExtractorSeveralMatchPolicy="1" linkExtractorType="6"
+    method="POST" name="/api/users/token/login" path="/api/users/token/login" postType="1"
+    serverUid="quickpizza.grafana.com" slaProfileEnabled="false" uid="b2d1e0a7-0001-4000-8000-000000000601" useKeepAlive="true">
+    <variable-extractor assertionOnNoMatch="false" defaultValue="&lt;NOT FOUND>" displayMode="0"
+        endsWithSimple="" extractFromVarNameAdv="" extractFromVarNameSimple="" extractType="4"
+        extractTypeAdv="0" extractTypeSimple="4" jsonpath="$.token" matchNumber="1" matchNumberAdv="1"
+        matchNumberSimple="1" name="token" regExp="" regExpAdv="" setDefaultValue="true"
+        startsWithSimple="" template="$1$" templateAdv="$1$" uid="c3e2f1b8-0002-4000-8000-000000000611" xpath="">
+        <variable-extractor-group extract="true" occurs="1" pattern="" type="4"/>
+    </variable-extractor>
+    <header name="Content-Type" value="application/json"/>
+    <header name="Accept" value="application/json"/>
+    <textPostContent><![CDATA[{"username":"${login}","password":"${password}"}]]></textPostContent>
+    <record-html-infos extractorRegExp="false" htmlType="0"/>
+</http-action>
+<http-action actionType="1" contentType="application/json" extractorInjectPathPolicy="2"
+    extractorPathPolicy="1" followRedirects="true" generatedByClient="false"
+    linkExtractorSeveralMatchOccurrence="1" linkExtractorSeveralMatchPolicy="1" linkExtractorType="6"
+    method="POST" name="/api/pizza" path="/api/pizza" postType="1"
+    serverUid="quickpizza.grafana.com" slaProfileEnabled="false" uid="b2d1e0a7-0001-4000-8000-000000000602" useKeepAlive="true">
+    <variable-extractor assertionOnNoMatch="false" defaultValue="&lt;NOT FOUND>" displayMode="0"
+        endsWithSimple="" extractFromVarNameAdv="" extractFromVarNameSimple="" extractType="4"
+        extractTypeAdv="0" extractTypeSimple="4" jsonpath="$.pizza.name" matchNumber="1" matchNumberAdv="1"
+        matchNumberSimple="1" name="pizzaName" regExp="" regExpAdv="" setDefaultValue="true"
+        startsWithSimple="" template="$1$" templateAdv="$1$" uid="c3e2f1b8-0002-4000-8000-000000000612" xpath="">
+        <variable-extractor-group extract="true" occurs="1" pattern="" type="4"/>
+    </variable-extractor>
+    <variable-extractor assertionOnNoMatch="false" defaultValue="&lt;NOT FOUND>" displayMode="0"
+        endsWithSimple="" extractFromVarNameAdv="" extractFromVarNameSimple="" extractType="4"
+        extractTypeAdv="0" extractTypeSimple="4" jsonpath="$.pizza.id" matchNumber="1" matchNumberAdv="1"
+        matchNumberSimple="1" name="pizzaId" regExp="" regExpAdv="" setDefaultValue="true"
+        startsWithSimple="" template="$1$" templateAdv="$1$" uid="c3e2f1b8-0002-4000-8000-000000000613" xpath="">
+        <variable-extractor-group extract="true" occurs="1" pattern="" type="4"/>
+    </variable-extractor>
+    <header name="Content-Type" value="application/json"/>
+    <header name="Accept" value="application/json"/>
+    <header name="Authorization" value="Token ${token}"/>
+    <textPostContent><![CDATA[{"maxCaloriesPerSlice":${maxCalories},"mustBeVegetarian":false,"excludedIngredients":["${ingredients.name}"],"excludedTools":[],"maxNumberOfToppings":5,"minNumberOfToppings":2}]]></textPostContent>
+    <record-html-infos extractorRegExp="false" htmlType="0"/>
+</http-action>
+<!--******************************************************************************-->
+<!--******                     ADVANCED ACTIONS (Kafka, SQL)                ******-->
+<!--******************************************************************************-->
+<custom-action actionType="KafkaSendAction" isHit="true" name="Publier la commande" uid="a7c6d5f2-0006-4000-8000-000000000610">
+    <description>Publie la commande sur le topic Kafka pizza-orders (xk6-kafka côté K6).</description>
+    <custom-action-parameter name="bootstrap.servers" type="TEXT" value="localhost:9092"/>
+    <custom-action-parameter name="topic" type="TEXT" value="pizza-orders"/>
+    <custom-action-parameter name="key" type="TEXT" value="${pizzaId}"/>
+    <custom-action-parameter name="value" type="TEXT" value="{&quot;pizzaId&quot;:&quot;${pizzaId}&quot;,&quot;pizzaName&quot;:&quot;${pizzaName}&quot;,&quot;stars&quot;:${stars},&quot;source&quot;:&quot;neoload&quot;}"/>
+    <custom-action-parameter name="headers" type="TEXT" value="source=neoload,event=PIZZA_ORDERED"/>
+    <custom-action-parameter name="acks" type="TEXT" value="all"/>
+    <custom-action-parameter name="key.serializer" type="TEXT" value="org.apache.kafka.common.serialization.StringSerializer"/>
+    <custom-action-parameter name="value.serializer" type="TEXT" value="org.apache.kafka.common.serialization.StringSerializer"/>
+</custom-action>
+<custom-action actionType="KafkaSendAction" isHit="true" name="Publier l'audit" uid="a7c6d5f2-0006-4000-8000-000000000620">
+    <description>Trace d'audit sur un second topic.</description>
+    <custom-action-parameter name="bootstrap.servers" type="TEXT" value="localhost:9092"/>
+    <custom-action-parameter name="topic" type="TEXT" value="pizza-audit"/>
+    <custom-action-parameter name="value" type="TEXT" value="order ${pizzaId} by ${login}"/>
+</custom-action>
+<custom-action actionType="SQL Connection" isHit="false" name="Connexion pizzadb" uid="a7c6d5f2-0006-4000-8000-000000000710">
+    <description>Connexion JDBC PostgreSQL (xk6-sql + driver postgres côté K6).</description>
+    <custom-action-parameter name="connectionName" type="TEXT" value="pizzadb"/>
+    <custom-action-parameter name="connectionURL" type="TEXT" value="jdbc:postgresql://localhost:5432/pizzadb?sslmode=disable"/>
+    <custom-action-parameter name="connection.user" type="TEXT" value="pizza"/>
+    <custom-action-parameter name="connection.password" type="TEXT" value="pizza"/>
+</custom-action>
+<custom-action actionType="SQL" isHit="false" name="Créer la table commandes" uid="a7c6d5f2-0006-4000-8000-000000000720">
+    <custom-action-parameter name="type" type="TEXT" value="UPDATE"/>
+    <custom-action-parameter name="connectionName" type="TEXT" value="pizzadb"/>
+    <custom-action-parameter name="sqlStatement" type="TEXT" value="CREATE TABLE IF NOT EXISTS commandes (id SERIAL PRIMARY KEY, ingredient_exclu VARCHAR(64), etoiles INT, cree_le TIMESTAMP DEFAULT NOW())"/>
+    <custom-action-parameter name="variableName" type="TEXT" value=""/>
+</custom-action>
+<custom-action actionType="SQL" isHit="false" name="Insérer une commande" uid="a7c6d5f2-0006-4000-8000-000000000730">
+    <custom-action-parameter name="type" type="TEXT" value="UPDATE"/>
+    <custom-action-parameter name="connectionName" type="TEXT" value="pizzadb"/>
+    <custom-action-parameter name="sqlStatement" type="TEXT" value="INSERT INTO commandes (ingredient_exclu, etoiles) VALUES ('${ingredients.name}', ${stars})"/>
+    <custom-action-parameter name="variableName" type="TEXT" value=""/>
+</custom-action>
+<custom-action actionType="SQL" isHit="false" name="Compter les commandes" uid="a7c6d5f2-0006-4000-8000-000000000740">
+    <custom-action-parameter name="type" type="TEXT" value="QUERY"/>
+    <custom-action-parameter name="connectionName" type="TEXT" value="pizzadb"/>
+    <custom-action-parameter name="sqlStatement" type="TEXT" value="SELECT COUNT(*) AS nb, MAX(etoiles) AS meilleure_note FROM commandes"/>
+    <custom-action-parameter name="variableName" type="TEXT" value="inventaire"/>
+</custom-action>
+<custom-action actionType="SQL" isHit="false" name="Dernières commandes" uid="a7c6d5f2-0006-4000-8000-000000000750">
+    <custom-action-parameter name="type" type="TEXT" value="QUERY"/>
+    <custom-action-parameter name="connectionName" type="TEXT" value="pizzadb"/>
+    <custom-action-parameter name="sqlStatement" type="TEXT" value="SELECT id, ingredient_exclu, etoiles FROM commandes WHERE etoiles &lt;= ${inventaire_meilleure_note} ORDER BY id DESC LIMIT 5"/>
+    <custom-action-parameter name="variableName" type="TEXT" value="dernieres"/>
+</custom-action>
+<custom-action actionType="SQL Disconnection" isHit="false" name="Déconnexion pizzadb" uid="a7c6d5f2-0006-4000-8000-000000000790">
+    <custom-action-parameter name="connectionName" type="TEXT" value="pizzadb"/>
+</custom-action>
 <!--******************************************************************************-->
 <!--******                           LOGICAL ACTIONS                         ******-->
 <!--******************************************************************************-->
@@ -2667,6 +2764,38 @@
     <weighted-embedded-action uid="b2d1e0a7-0001-4000-8000-000000000501"/>
     <weighted-embedded-action uid="b2d1e0a7-0001-4000-8000-000000000502"/>
 </basic-logical-action-container>
+<basic-logical-action-container element-number="1" execution-type="0" name="01 - Connexion"
+    pacingEnd="0" pacingMode="MODE_NO_PACING" pacingStart="0" pacingValue="0"
+    slaProfileEnabled="false" uid="f6b5c4e1-0005-4000-8000-000000000600" weightsEnabled="false">
+    <weighted-embedded-action uid="b2d1e0a7-0001-4000-8000-000000000601"/>
+</basic-logical-action-container>
+<basic-logical-action-container element-number="1" execution-type="0" name="02 - Commande"
+    pacingEnd="0" pacingMode="MODE_NO_PACING" pacingStart="0" pacingValue="0"
+    slaProfileEnabled="false" uid="f6b5c4e1-0005-4000-8000-000000000610" weightsEnabled="false">
+    <weighted-embedded-action uid="b2d1e0a7-0001-4000-8000-000000000602"/>
+</basic-logical-action-container>
+<basic-logical-action-container element-number="1" execution-type="0" name="03 - Publication Kafka"
+    pacingEnd="0" pacingMode="MODE_NO_PACING" pacingStart="0" pacingValue="0"
+    slaProfileEnabled="false" uid="f6b5c4e1-0005-4000-8000-000000000620" weightsEnabled="false">
+    <weighted-embedded-action uid="a7c6d5f2-0006-4000-8000-000000000610"/>
+    <weighted-embedded-action uid="a7c6d5f2-0006-4000-8000-000000000620"/>
+</basic-logical-action-container>
+<basic-logical-action-container element-number="1" execution-type="0" name="01 - Préparation"
+    pacingEnd="0" pacingMode="MODE_NO_PACING" pacingStart="0" pacingValue="0"
+    slaProfileEnabled="false" uid="f6b5c4e1-0005-4000-8000-000000000700" weightsEnabled="false">
+    <weighted-embedded-action uid="a7c6d5f2-0006-4000-8000-000000000720"/>
+</basic-logical-action-container>
+<basic-logical-action-container element-number="1" execution-type="0" name="02 - Insertion"
+    pacingEnd="0" pacingMode="MODE_NO_PACING" pacingStart="0" pacingValue="0"
+    slaProfileEnabled="false" uid="f6b5c4e1-0005-4000-8000-000000000710" weightsEnabled="false">
+    <weighted-embedded-action uid="a7c6d5f2-0006-4000-8000-000000000730"/>
+</basic-logical-action-container>
+<basic-logical-action-container element-number="1" execution-type="0" name="03 - Vérification"
+    pacingEnd="0" pacingMode="MODE_NO_PACING" pacingStart="0" pacingValue="0"
+    slaProfileEnabled="false" uid="f6b5c4e1-0005-4000-8000-000000000720" weightsEnabled="false">
+    <weighted-embedded-action uid="a7c6d5f2-0006-4000-8000-000000000740"/>
+    <weighted-embedded-action uid="a7c6d5f2-0006-4000-8000-000000000750"/>
+</basic-logical-action-container>
 <!--******************************************************************************-->
 <!--******                           USER PATHS                              ******-->
 <!--******************************************************************************-->
@@ -2694,10 +2823,62 @@
     <thinktime-policy thinkTimeMode="MODE_SIMPLE_THINK_TIME" thinktimeFactorValue="100"
         thinktimePolicy="0" thinktimeRangeValue="0" thinktimeValue="5000"/>
 </virtual-user>
+<virtual-user errorPolicy="DO_NOTHING" failedAssertionPolicy="DO_NOTHING" slaProfileEnabled="false"
+    type="LEGACY" uid="Parcours_Kafka_Commandes">
+    <description>Parcours Kafka : connexion et commande sur QuickPizza, puis publication de la commande sur un topic Kafka (KafkaSendAction → xk6-kafka).</description>
+    <init-container element-number="1" execution-type="0" pacingEnd="0" pacingMode="MODE_NO_PACING"
+        pacingStart="0" pacingValue="0" slaProfileEnabled="false" weightsEnabled="false">
+        <description>Eléments exécutés lorsque l'Utilisateur Virtuel démarre.</description>
+    </init-container>
+    <actions-container clearUserIterationDataMode="AUTO" element-number="1" execution-type="0"
+        pacingEnd="0" pacingMode="MODE_NO_PACING" pacingStart="0" pacingValue="0"
+        slaProfileEnabled="false" weightsEnabled="false">
+        <description>Eléments répétés jusqu'à ce que l'Utilisateur Virtuel s'arrête.</description>
+        <weighted-embedded-action uid="f6b5c4e1-0005-4000-8000-000000000600"/>
+        <weighted-embedded-action uid="f6b5c4e1-0005-4000-8000-000000000610"/>
+        <weighted-embedded-action uid="f6b5c4e1-0005-4000-8000-000000000620"/>
+    </actions-container>
+    <end-container element-number="1" execution-type="0" pacingEnd="0" pacingMode="MODE_NO_PACING"
+        pacingStart="0" pacingValue="0" slaProfileEnabled="false" weightsEnabled="false">
+        <description>Eléments exécutés avant que l'Utilisateur Virtuel s'arrête.</description>
+    </end-container>
+    <thinktime-policy thinkTimeMode="MODE_SIMPLE_THINK_TIME" thinktimeFactorValue="100"
+        thinktimePolicy="0" thinktimeRangeValue="0" thinktimeValue="5000"/>
+</virtual-user>
+<virtual-user errorPolicy="DO_NOTHING" failedAssertionPolicy="DO_NOTHING" slaProfileEnabled="false"
+    type="LEGACY" uid="Parcours_SQL_Inventaire">
+    <description>Parcours SQL : connexion PostgreSQL en Init, création/insertion/lecture en Actions, déconnexion en End (actions avancées SQL → xk6-sql).</description>
+    <init-container element-number="1" execution-type="0" pacingEnd="0" pacingMode="MODE_NO_PACING"
+        pacingStart="0" pacingValue="0" slaProfileEnabled="false" weightsEnabled="false">
+        <description>Eléments exécutés lorsque l'Utilisateur Virtuel démarre.</description>
+        <weighted-embedded-action uid="a7c6d5f2-0006-4000-8000-000000000710"/>
+    </init-container>
+    <actions-container clearUserIterationDataMode="AUTO" element-number="1" execution-type="0"
+        pacingEnd="0" pacingMode="MODE_NO_PACING" pacingStart="0" pacingValue="0"
+        slaProfileEnabled="false" weightsEnabled="false">
+        <description>Eléments répétés jusqu'à ce que l'Utilisateur Virtuel s'arrête.</description>
+        <weighted-embedded-action uid="f6b5c4e1-0005-4000-8000-000000000700"/>
+        <weighted-embedded-action uid="f6b5c4e1-0005-4000-8000-000000000710"/>
+        <weighted-embedded-action uid="f6b5c4e1-0005-4000-8000-000000000720"/>
+    </actions-container>
+    <end-container element-number="1" execution-type="0" pacingEnd="0" pacingMode="MODE_NO_PACING"
+        pacingStart="0" pacingValue="0" slaProfileEnabled="false" weightsEnabled="false">
+        <description>Eléments exécutés avant que l'Utilisateur Virtuel s'arrête.</description>
+        <weighted-embedded-action uid="a7c6d5f2-0006-4000-8000-000000000790"/>
+    </end-container>
+    <thinktime-policy thinkTimeMode="MODE_SIMPLE_THINK_TIME" thinktimeFactorValue="100"
+        thinktimePolicy="0" thinktimeRangeValue="0" thinktimeValue="5000"/>
+</virtual-user>
 <!--******************************************************************************-->
 <!--******                           POPULATIONS                             ******-->
 <!--******************************************************************************-->
 <population uid="Pop_Clients">
     <split cache="1" factor="100.0" virtualUserUid="Parcours_Commande_Pizza"/>
+</population>
+<population uid="Pop_Kafka">
+    <split cache="1" factor="100.0" virtualUserUid="Parcours_Kafka_Commandes"/>
+</population>
+<population uid="Pop_SQL">
+    <split cache="1" factor="100.0" virtualUserUid="Parcours_SQL_Inventaire"/>
 </population>
 </repository>

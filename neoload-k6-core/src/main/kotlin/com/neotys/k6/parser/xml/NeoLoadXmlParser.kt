@@ -233,9 +233,10 @@ class NeoLoadXmlParser {
         forEachElement(doc, "variable-counter") { el ->
             variables.add(CounterVariable(
                 name = el.getAttribute("name"),
-                start = el.getAttribute("startValue").toIntOrNull() ?: 1,
-                end = el.getAttribute("maxValue").toIntOrNull() ?: Int.MAX_VALUE,
-                increment = el.getAttribute("increment").toIntOrNull() ?: 1,
+                // NeoLoad 2024+ writes starting/max/inc; older exports used startValue/maxValue/increment
+                start = (el.getAttribute("starting").ifEmpty { el.getAttribute("startValue") }).toIntOrNull() ?: 1,
+                end = (el.getAttribute("max").ifEmpty { el.getAttribute("maxValue") }).toIntOrNull() ?: Int.MAX_VALUE,
+                increment = (el.getAttribute("inc").ifEmpty { el.getAttribute("increment") }).toIntOrNull() ?: 1,
                 changePolicy = policyFromInt(el.getAttribute("policy")),
             ))
         }
@@ -452,44 +453,153 @@ class NeoLoadXmlParser {
     }
 
     /**
-     * Parses Kafka and other custom actions with detailed parameter conversion.
+     * Parses Kafka, SQL and other custom (advanced) actions.
      */
     private fun parseCustomAction(el: Element, ctx: ParserContext): Step {
         val name = el.getAttribute("name")
         val actionType = el.getAttribute("actionType").ifEmpty { "custom" }
 
-        // Collect parameters
-        val params = mutableMapOf<String, String>()
+        // Collect parameters; encrypted ones (passwords) are listed but their value is unusable
+        val params = linkedMapOf<String, String>()
+        val encrypted = mutableSetOf<String>()
         forEachChildElement(el, "custom-action-parameter") { paramEl ->
             val pName = paramEl.getAttribute("name")
-            val pValue = paramEl.getAttribute("value")
-            if (pName.isNotEmpty()) params[pName] = pValue
+            if (pName.isNotEmpty()) params[pName] = paramEl.getAttribute("value")
+        }
+        forEachChildElement(el, "encrypted-custom-action-parameter") { paramEl ->
+            val pName = paramEl.getAttribute("name")
+            if (pName.isNotEmpty()) {
+                params[pName] = ""
+                encrypted.add(pName)
+            }
         }
 
-        // Special handling for Kafka actions
-        if (actionType == "KafkaSendAction") {
-            val topic = params["topic"] ?: "unknown-topic"
-            val bootstrapServers = params["bootstrap.servers"] ?: "localhost:9092"
-            val key = params["key"]?.takeIf { it.isNotEmpty() }
-            val value = params["value"] ?: ""
-
-            ctx.warn(
-                "Kafka action '$name' → topic '$topic'. Requires a k6 binary built with " +
-                    "xk6-kafka v2.1.0 (CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0)."
-            )
-
-            return KafkaSendStep(
-                name = name,
-                topic = topic,
-                bootstrapServers = bootstrapServers,
-                key = key,
-                value = value,
-            )
+        val normalizedType = actionType.trim().lowercase().replace(Regex("\\s+"), " ")
+        return when {
+            actionType == "KafkaSendAction" -> parseKafkaSendAction(name, params, ctx)
+            normalizedType == "sql connection" || normalizedType == "sql connexion" -> parseSqlConnection(name, params, encrypted, ctx)
+            normalizedType == "sql" || normalizedType == "sql statement" -> parseSqlStatement(name, params, ctx)
+            normalizedType == "sql disconnection" || normalizedType == "sql deconnexion" || normalizedType == "sql déconnexion" ->
+                SqlDisconnectionStep(name = name, connectionName = params["connectionName"]?.trim().orEmpty())
+            else -> {
+                ctx.warn("Custom action '$name' ($actionType) not convertible to K6")
+                CustomActionStep(type = actionType, name = name, parameters = params)
+            }
         }
+    }
 
-        // Generic custom action
-        ctx.warn("Custom action '$name' ($actionType) not convertible to K6")
-        return CustomActionStep(type = actionType, name = name, parameters = params)
+    private fun parseKafkaSendAction(name: String, params: Map<String, String>, ctx: ParserContext): Step {
+        val topic = params["topic"]?.trim()?.ifEmpty { null } ?: "unknown-topic"
+        val bootstrapServers = params["bootstrap.servers"]?.trim()?.ifEmpty { null } ?: "localhost:9092"
+        val key = params["key"]?.takeIf { it.isNotEmpty() }
+        val value = params["value"] ?: ""
+
+        // sasl.jaas.config = org.apache...PlainLoginModule required username="u" password="p";
+        val jaas = params["sasl.jaas.config"] ?: ""
+        val saslUser = Regex("username\\s*=\\s*\"([^\"]*)\"").find(jaas)?.groupValues?.get(1)
+            ?: params["sasl.username"]?.takeIf { it.isNotEmpty() }
+        val saslPassword = Regex("password\\s*=\\s*\"([^\"]*)\"").find(jaas)?.groupValues?.get(1)
+            ?: params["sasl.password"]?.takeIf { it.isNotEmpty() }
+
+        val step = KafkaSendStep(
+            name = name,
+            topic = topic,
+            bootstrapServers = bootstrapServers,
+            key = key,
+            value = value,
+            headers = parseKafkaHeaders(params["headers"]),
+            keySerializer = params["key.serializer"]?.trim()?.ifEmpty { null },
+            valueSerializer = params["value.serializer"]?.trim()?.ifEmpty { null },
+            schemaRegistryUrl = params["schema.registry.url"]?.trim()?.ifEmpty { null },
+            keySchema = params["key.schema"]?.trim()?.ifEmpty { null },
+            valueSchema = params["value.schema"]?.trim()?.ifEmpty { null },
+            securityProtocol = params["security.protocol"]?.trim()?.ifEmpty { null },
+            saslMechanism = params["sasl.mechanism"]?.trim()?.ifEmpty { null },
+            saslUsername = saslUser,
+            saslPassword = saslPassword,
+            sslTruststoreLocation = params["ssl.truststore.location"]?.trim()?.ifEmpty { null },
+            acks = params["acks"]?.trim()?.ifEmpty { null },
+            compressionType = params["compression.type"]?.trim()?.ifEmpty { null },
+            properties = params.filterKeys { it != "value" },
+        )
+
+        ctx.warn(
+            "Kafka action '$name' → topic '$topic'. Requires a k6 binary built with " +
+                "xk6-kafka v2.1.0 (CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0)."
+        )
+        if (step.usesAvroValue || step.usesAvroKey) {
+            ctx.warn("Kafka action '$name': Avro serialization — the schema is fetched from the registry at runtime (subject '${step.valueSchema ?: "$topic-value"}')")
+        }
+        if (step.sslTruststoreLocation != null) {
+            ctx.warn("Kafka action '$name': JKS truststore '${step.sslTruststoreLocation}' must be exported to PEM for k6 (KAFKA_CA_PEM)")
+        }
+        return step
+    }
+
+    /** NeoLoad headers format: 'Key=Value,Key=Value' where '=' and ',' can be escaped with a backslash. */
+    internal fun parseKafkaHeaders(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val result = linkedMapOf<String, String>()
+        val key = StringBuilder()
+        val value = StringBuilder()
+        var inValue = false
+        fun flush() {
+            if (key.isNotBlank()) result[key.toString().trim()] = value.toString()
+            key.setLength(0); value.setLength(0); inValue = false
+        }
+        var i = 0
+        while (i < raw.length) {
+            val c = raw[i]
+            when {
+                c == '\\' && i + 1 < raw.length -> { (if (inValue) value else key).append(raw[i + 1]); i++ }
+                c == ',' -> flush()
+                c == '=' && !inValue -> inValue = true
+                else -> (if (inValue) value else key).append(c)
+            }
+            i++
+        }
+        flush()
+        return result
+    }
+
+    private fun parseSqlConnection(name: String, params: Map<String, String>, encrypted: Set<String>, ctx: ParserContext): Step {
+        val connectionName = params["connectionName"]?.trim().orEmpty().ifEmpty { "default" }
+        val url = params["connectionURL"]?.trim().orEmpty()
+        if (url.isEmpty()) ctx.warn("SQL connection '$name' ($connectionName): missing connectionURL")
+        val extra = params.filterKeys { k ->
+            k.startsWith("connection.") && k != "connection.user" && k != "connection.password"
+        }.mapKeys { it.key.removePrefix("connection.") }
+        val step = SqlConnectionStep(
+            name = name,
+            connectionName = connectionName,
+            connectionUrl = url,
+            user = params["connection.user"]?.takeIf { it.isNotEmpty() },
+            password = params["connection.password"]?.takeIf { it.isNotEmpty() && "connection.password" !in encrypted },
+            passwordEncrypted = "connection.password" in encrypted,
+            driverClassName = params["driverClassName"]?.trim()?.ifEmpty { null },
+            autoCommit = params["autoCommit"]?.trim()?.lowercase()?.let { if (it == "true") true else if (it == "false") false else null },
+            properties = extra,
+        )
+        ctx.warn(
+            "SQL connection '$connectionName' → xk6-sql. Requires a k6 binary built with " +
+                "xk6-sql and the matching driver (xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6-sql-driver-<driver>@latest)."
+        )
+        return step
+    }
+
+    private fun parseSqlStatement(name: String, params: Map<String, String>, ctx: ParserContext): Step {
+        val statement = params["sqlStatement"] ?: ""
+        if (statement.isBlank()) ctx.warn("SQL action '$name': empty sqlStatement")
+        return SqlStatementStep(
+            name = name,
+            connectionName = params["connectionName"]?.trim().orEmpty().ifEmpty { "default" },
+            type = SqlStatementType.fromString(params["type"]),
+            statement = statement,
+            variableName = params["variableName"]?.trim()?.ifEmpty { null },
+            includeQueryResults = params["includeQueryResults"]?.trim()?.equals("false", ignoreCase = true) != true,
+            batchSize = params["batchSize"]?.trim()?.toIntOrNull(),
+            autoCommit = params["autoCommit"]?.trim()?.lowercase()?.let { if (it == "true") true else if (it == "false") false else null },
+        )
     }
 
     // --- HTTP Action ---

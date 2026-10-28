@@ -13,7 +13,7 @@ import java.util.WeakHashMap;
 import java.util.Collections;
 
 /**
- * Adds a "K6" tab after "Monitors & Connectors" in NeoLoad's Design view.
+ * Adds the "K6", "K6 Kafka" and "K6 SQL" tabs after "Monitors & Connectors" in NeoLoad's Design view.
  *
  * The tab button is a JToggleButton inserted in NeoLoad's own tab bar (same ButtonGroup,
  * same look). When selected, the {@link K6LivePanel} is shown as an overlay in the frame's
@@ -28,7 +28,10 @@ final class K6DesignTabInjector {
 
     private static JFrame frame;
     private static JTabbedPane tabs;
+    /** The "K6" panel (every User Path); also the overlay of the legacy injection path. */
     private static K6LivePanel panel;
+    /** All panels in tab order: K6, K6 Kafka, K6 SQL. */
+    private static final List<K6LivePanel> panels = new ArrayList<>();
     private static JToggleButton k6Button;
     private static AbstractButton anchor;
     private static Timer ensureTimer;
@@ -42,7 +45,12 @@ final class K6DesignTabInjector {
 
     static void install(JFrame f) {
         frame = f;
-        if (panel == null) panel = new K6LivePanel();
+        if (panel == null) {
+            panel = new K6LivePanel(K6LivePanel.Flavor.ALL);
+            panels.add(panel);
+            panels.add(new K6LivePanel(K6LivePanel.Flavor.KAFKA));
+            panels.add(new K6LivePanel(K6LivePanel.Flavor.SQL));
+        }
         tryInject();
         hookTrees();
         if (ensureTimer == null) {
@@ -56,7 +64,7 @@ final class K6DesignTabInjector {
     private static void ensure() {
         try {
             if (tabs != null) {
-                if (panel.getParent() != tabs) tryInject(); // NeoLoad rebuilt its tabs
+                if (panels.stream().anyMatch(p -> p.getParent() != tabs)) tryInject(); // NeoLoad rebuilt its tabs
             } else if (k6Button == null || !k6Button.isDisplayable()) {
                 tryInject();
             } else if (k6Button.isSelected()) {
@@ -179,32 +187,52 @@ final class K6DesignTabInjector {
     }
 
     private static void injectIntoTabbedPane(JTabbedPane tp) {
-        if (panel.getParent() == tp) return;
-        for (int i = 0; i < tp.getTabCount(); i++) {
-            if (tp.getComponentAt(i) == panel) return;
-        }
-        int idx = anchorTabIndex(tp);
+        boolean allPresent = true;
+        for (K6LivePanel p : panels) if (p.getParent() != tp) allPresent = false;
+        if (allPresent) return;
         if (tabs != tp) {
             NeoLoadK6Agent.log("K6 tab: Design JTabbedPane found " + tp.getClass().getName()
                     + " ui=" + tp.getUI().getClass().getName() + " tabs=" + tabTitles(tp));
             logAncestors(tp);
             tp.addChangeListener(e -> {
-                if (tp.getSelectedComponent() == panel) {
-                    panel.onShown(NeoLoadGuiInjector.detectProjectDir());
-                    if (!lastNativeSelection.isEmpty()) panel.syncFromNative(lastNativeSelection);
-                    NeoLoadK6Agent.log("K6 tab selected");
-                } else {
-                    panel.onHidden();
+                Component selected = tp.getSelectedComponent();
+                for (K6LivePanel p : panels) {
+                    if (selected == p) {
+                        p.onShown(NeoLoadGuiInjector.detectProjectDir());
+                        if (!lastNativeSelection.isEmpty()) p.syncFromNative(lastNativeSelection);
+                        NeoLoadK6Agent.log(p.flavor.tabTitle + " tab selected");
+                    } else {
+                        p.onHidden();
+                    }
                 }
             });
             tabs = tp;
         }
-        if (panel.getParent() != null) panel.getParent().remove(panel);
-        panel.setVisible(true);
-        tp.insertTab("K6", NeoLoadGuiInjector.loadK6Icon(), panel, "Aperçu K6 du parcours utilisateur sélectionné", idx + 1);
+        // Remove any of our tabs still present, then insert the three in order after the anchor
+        for (K6LivePanel p : panels) {
+            for (int i = tp.getTabCount() - 1; i >= 0; i--) if (tp.getComponentAt(i) == p) tp.removeTabAt(i);
+            if (p.getParent() != null) p.getParent().remove(p);
+            p.setVisible(true);
+        }
+        int idx = anchorTabIndex(tp);
+        int at = idx + 1;
+        for (K6LivePanel p : panels) {
+            tp.insertTab(p.flavor.tabTitle, NeoLoadGuiInjector.loadK6Icon(), p, p.flavor.tooltip, at++);
+        }
         tp.revalidate();
         tp.repaint();
-        NeoLoadK6Agent.log("✅ K6 tab inserted at index " + (idx + 1) + " of " + tabTitles(tp));
+        NeoLoadK6Agent.log("✅ K6 tabs inserted at index " + (idx + 1) + " of " + tabTitles(tp));
+    }
+
+    private static boolean isOurs(Component c) {
+        for (K6LivePanel p : panels) if (SwingUtilities.isDescendingFrom(c, p)) return true;
+        return false;
+    }
+
+    /** The K6 panel currently displayed, if any. */
+    private static K6LivePanel showingPanel() {
+        for (K6LivePanel p : panels) if (p.isShowing()) return p;
+        return null;
     }
 
     private static String tabTitles(JTabbedPane tp) {
@@ -402,7 +430,7 @@ final class K6DesignTabInjector {
         collectTrees(frame.getContentPane(), trees);
         for (JTree tree : trees) {
             if (hookedTrees.contains(tree)) continue;
-            if (panel != null && SwingUtilities.isDescendingFrom(tree, panel)) continue; // our own tree
+            if (isOurs(tree)) continue; // our own trees
             hookedTrees.add(tree);
             TreeSelectionListener l = e -> onNativeSelection(tree, e.getNewLeadSelectionPath());
             tree.addTreeSelectionListener(l);
@@ -426,12 +454,13 @@ final class K6DesignTabInjector {
         }
         lastNativeSelection = names;
         if (selectionLogs++ < 8) NeoLoadK6Agent.log("K6 tab: NeoLoad selection " + names);
-        if (panel != null && panel.isShowing()) panel.syncFromNative(names);
+        K6LivePanel showing = showingPanel();
+        if (showing != null) showing.syncFromNative(names);
     }
 
     // =====================================================================
     // Debug channel (no UI automation needed): ~/.neotys/neoload-k6-cmd.request, one command per line:
-    //   tab               select the K6 tab          tab-userpaths     back to User Paths
+    //   tab | tab-kafka | tab-sql   select a K6 tab     tab-userpaths     back to User Paths
     //   select A|B|C      select a node of NeoLoad's User Path tree by labels (e.g. MyPath|Actions|Tx|/login)
     //   capture           write ~/.neotys/neoload-k6-capture.png
     // =====================================================================
@@ -460,7 +489,11 @@ final class K6DesignTabInjector {
             if (c.isEmpty()) continue;
             try {
                 if (c.equals("tab") && tabs != null) {
-                    tabs.setSelectedComponent(panel);
+                    tabs.setSelectedComponent(panels.get(0));
+                } else if (c.equals("tab-kafka") && tabs != null) {
+                    tabs.setSelectedComponent(panels.get(1));
+                } else if (c.equals("tab-sql") && tabs != null) {
+                    tabs.setSelectedComponent(panels.get(2));
                 } else if (c.equals("tab-userpaths") && tabs != null) {
                     tabs.setSelectedIndex(0);
                 } else if (c.startsWith("select ")) {
@@ -510,7 +543,7 @@ final class K6DesignTabInjector {
         List<JTree> trees = new ArrayList<>();
         collectTrees(frame.getContentPane(), trees);
         for (JTree tree : trees) {
-            if (!tree.isShowing() || SwingUtilities.isDescendingFrom(tree, panel)) continue;
+            if (!tree.isShowing() || isOurs(tree)) continue;
             javax.swing.tree.TreeModel model = tree.getModel();
             Object root = model.getRoot();
             if (root == null) continue;

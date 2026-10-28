@@ -213,6 +213,24 @@
 <!--****** POPULATION LG HOSTS ******-->
 <lg-hosts/>
 </population-policy>
+<population-policy name="Pop_Kafka">
+<duration-policy-entry iterations="1" time="300" timeUnit="0" type="2"/>
+<volume-policy-entry>
+<constant-volume-policy iterationNumber="1" userNumber="2"/>
+</volume-policy-entry>
+<start-stop-policy-entry start-delay="0" start-type="0" stop-delay="60000" stop-type="0"/>
+<runtime-policy continueOnError="true" thinktimePolicy="0" thinktimeValue="5000" vuStartDelay="0" vuStartMode="0"/>
+<lg-hosts/>
+</population-policy>
+<population-policy name="Pop_SQL">
+<duration-policy-entry iterations="1" time="300" timeUnit="0" type="2"/>
+<volume-policy-entry>
+<constant-volume-policy iterationNumber="1" userNumber="2"/>
+</volume-policy-entry>
+<start-stop-policy-entry start-delay="0" start-type="0" stop-delay="60000" stop-type="0"/>
+<runtime-policy continueOnError="true" thinktimePolicy="0" thinktimeValue="5000" vuStartDelay="0" vuStartMode="0"/>
+<lg-hosts/>
+</population-policy>
 <!--****** START DEBUG POLICY ******-->
 <debug-policy mode="0"/>
 </scenario>

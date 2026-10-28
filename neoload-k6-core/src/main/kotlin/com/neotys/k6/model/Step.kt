@@ -37,13 +37,86 @@ data class SwitchStep(val switch: SwitchBlock) : Step
 /** An inline JavaScript step. */
 data class JavaScriptStep(val name: String? = null, val script: String) : Step
 
-/** A Kafka message publication (NeoLoad KafkaSendAction) — generated as xk6-kafka v2 code. */
+/**
+ * A Kafka message publication (NeoLoad KafkaSendAction) — generated as xk6-kafka v2 code.
+ * Security (SASL/TLS) and schema-registry settings come from the NeoLoad action parameters.
+ */
 data class KafkaSendStep(
     val name: String,
     val topic: String,
     val bootstrapServers: String,
     val key: String? = null,
     val value: String = "",
+    /** Record headers (NeoLoad format "Key=Value,Key=Value" already parsed). */
+    val headers: Map<String, String> = emptyMap(),
+    val keySerializer: String? = null,
+    val valueSerializer: String? = null,
+    val schemaRegistryUrl: String? = null,
+    /** Schema-registry subject of the key / value (NeoLoad key.schema / value.schema). */
+    val keySchema: String? = null,
+    val valueSchema: String? = null,
+    /** PLAINTEXT, SSL, SASL_PLAINTEXT or SASL_SSL (NeoLoad security.protocol). */
+    val securityProtocol: String? = null,
+    /** PLAIN, SCRAM-SHA-256, SCRAM-SHA-512... (NeoLoad sasl.mechanism). */
+    val saslMechanism: String? = null,
+    val saslUsername: String? = null,
+    /** Clear-text password found in sasl.jaas.config; never copied in the generated script. */
+    val saslPassword: String? = null,
+    val sslTruststoreLocation: String? = null,
+    val acks: String? = null,
+    val compressionType: String? = null,
+    /** Every raw NeoLoad parameter (for the conversion report and unhandled settings). */
+    val properties: Map<String, String> = emptyMap(),
+) : Step {
+    val usesAvroValue: Boolean get() = valueSerializer?.contains("Avro", ignoreCase = true) == true
+    val usesAvroKey: Boolean get() = keySerializer?.contains("Avro", ignoreCase = true) == true
+    val usesSasl: Boolean get() = securityProtocol?.startsWith("SASL", ignoreCase = true) == true || saslMechanism != null
+    val usesTls: Boolean get() = securityProtocol?.endsWith("SSL", ignoreCase = true) == true
+}
+
+/** NeoLoad "SQL Connection" advanced action — generated as a module-scope xk6-sql database handle. */
+data class SqlConnectionStep(
+    val name: String,
+    val connectionName: String,
+    /** JDBC URL as written in NeoLoad (jdbc:postgresql://host:5432/db?sslmode=require). */
+    val connectionUrl: String,
+    val user: String? = null,
+    /** Clear-text password if NeoLoad stored it unencrypted; never copied in the generated script. */
+    val password: String? = null,
+    /** True when NeoLoad stored the password encrypted (value unusable). */
+    val passwordEncrypted: Boolean = false,
+    val driverClassName: String? = null,
+    val autoCommit: Boolean? = null,
+    /** Extra "connection.<property>" parameters. */
+    val properties: Map<String, String> = emptyMap(),
+) : Step
+
+enum class SqlStatementType {
+    QUERY, UPDATE;
+
+    companion object {
+        fun fromString(value: String?): SqlStatementType =
+            if (value?.trim().equals("QUERY", ignoreCase = true)) QUERY else UPDATE
+    }
+}
+
+/** NeoLoad "SQL" (statement) advanced action — generated as db.query() / db.exec(). */
+data class SqlStatementStep(
+    val name: String,
+    val connectionName: String,
+    val type: SqlStatementType,
+    val statement: String,
+    /** NeoLoad variable receiving the result set (variableName, variableName_col, variableName_col_N...). */
+    val variableName: String? = null,
+    val includeQueryResults: Boolean = true,
+    val batchSize: Int? = null,
+    val autoCommit: Boolean? = null,
+) : Step
+
+/** NeoLoad "SQL Disconnection" advanced action — db.close() in teardown(). */
+data class SqlDisconnectionStep(
+    val name: String,
+    val connectionName: String,
 ) : Step
 
 /** A custom action step (protocol-specific, e.g. SAP, Citrix). */

@@ -13,6 +13,8 @@ import com.neotys.k6.model.*
 class VariableInliner(
     private val variables: List<Variable>,
     private val extractorNames: Set<String>,
+    /** NeoLoad SQL result variables (variableName of QUERY actions): ${name}, ${name_col}, ${name_col_2}... */
+    private val sqlResultNames: Set<String> = emptySet(),
 ) {
     private val varPattern = Regex("\\$\\{([^}]+)}")
 
@@ -71,6 +73,11 @@ class VariableInliner(
             is RandomNumberVariable -> "\${random_${SanitizeName.toJsIdentifier(varName)}()}"
             is JavaScriptVariable -> "\${js_${SanitizeName.toJsIdentifier(varName)}()}"
             null -> {
+                // SQL result set exposed by sqlVariables(ctx, name, rows): ${name}, ${name_col}, ${name_col_N}, ${name_col_count}
+                val sqlBase = sqlResultNames.firstOrNull { varName == it || varName.startsWith("${it}_") }
+                if (sqlBase != null) {
+                    return "\${ctx['${varName.replace("\\", "\\\\").replace("'", "\\'")}']}"
+                }
                 // Unknown variable — keep as environment variable fallback
                 "\${__ENV.${varName.uppercase().replace(Regex("[^A-Z0-9]"), "_")} || '${varName}'}"
             }
@@ -98,6 +105,36 @@ class VariableInliner(
             collectFromSteps(userPath.actions.steps, names)
             userPath.init?.let { collectFromSteps(it.steps, names) }
             userPath.end?.let { collectFromSteps(it.steps, names) }
+            return names
+        }
+
+        /**
+         * Collects the variableName of every SQL QUERY action of a User Path.
+         */
+        fun collectSqlResultNames(userPath: UserPath): Set<String> {
+            val names = mutableSetOf<String>()
+            fun scan(steps: List<Step>) {
+                for (step in steps) {
+                    when (step) {
+                        is SqlStatementStep -> if (step.type == SqlStatementType.QUERY) step.variableName?.let { names.add(it) }
+                        is TransactionStep -> scan(step.transaction.steps)
+                        is LoopStep -> scan(step.loop.steps)
+                        is WhileStep -> scan(step.whileLoop.steps)
+                        is IfStep -> {
+                            scan(step.ifThenElse.then.steps)
+                            step.ifThenElse.elseContainer?.let { scan(it.steps) }
+                        }
+                        is SwitchStep -> {
+                            step.switch.cases.forEach { scan(it.steps) }
+                            step.switch.defaultCase?.let { scan(it.steps) }
+                        }
+                        else -> {}
+                    }
+                }
+            }
+            userPath.init?.let { scan(it.steps) }
+            scan(userPath.actions.steps)
+            userPath.end?.let { scan(it.steps) }
             return names
         }
 

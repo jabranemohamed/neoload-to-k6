@@ -43,6 +43,7 @@ neoload-to-k6/
 - **Gradle 8.10** (wrapper inclus dans le projet)
 - **k6 v2.3+** pour exécuter les scripts générés
 - **xk6-kafka v2.1.0** si les parcours contiennent des actions Kafka (binaire k6 custom, voir section Kafka)
+- **xk6-sql** + driver (`xk6-sql-driver-postgres`, `-mysql`, `-sqlserver`…) si les parcours contiennent des actions avancées SQL (k6 ≥ 1.x le provisionne automatiquement, voir section SQL)
 - **Ollama** (optionnel, pour l'analyse IA locale gratuite)
 
 ---
@@ -151,6 +152,19 @@ Le mapping élément → lignes vient de marqueurs `// @nl:begin:<kind>:<name>` 
 `K6Generator` quand `sourceMap = true`, puis extraits et supprimés par `SourceMapExtractor` (voir
 `generator/SourceMap.kt`). Les scripts exportés en fichiers ne contiennent jamais ces marqueurs.
 
+#### Onglets « K6 Kafka » et « K6 SQL »
+
+Deux onglets supplémentaires suivent « K6 » et reposent sur le même panneau (`K6LivePanel.Flavor`) :
+
+| Onglet | Parcours listés | Code généré | Bandeau « Binaire k6 requis » |
+|---|---|---|---|
+| **K6 Kafka** | Parcours contenant au moins une action `KafkaSendAction` | `Producer`/`produce()` xk6-kafka v2.1.0 avec SASL/TLS, schema registry (Avro) et headers | `CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0` |
+| **K6 SQL** | Parcours contenant une action avancée `SQL Connection` / `SQL` / `SQL Disconnection` | `sql.open()` + `db.exec()`/`db.query()` xk6-sql, métriques `sql_duration`/`sql_errors`, variables résultat NeoLoad | `xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6-sql-driver-<driver>@latest` (drivers déduits des URL JDBC) |
+
+Le script affiché est le même que dans l'onglet K6 (un parcours mixte HTTP + Kafka apparaît dans les deux) ;
+la première action Kafka / SQL est surlignée à l'ouverture, le bouton « Copier la commande » copie la commande xk6.
+Si aucun parcours du projet n'utilise le protocole, l'onglet l'indique dans sa barre d'état.
+
 #### Canal de debug (sans piloter l'écran)
 
 Le plugin lit toutes les 2 s le fichier `~/.neotys/neoload-k6-cmd.request` (une commande par ligne, le
@@ -226,7 +240,10 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | Switch | `switch/case` |
 | GoToNext | `return;` |
 | Fork (parallèle) | Séquentiel (K6 n'a pas de threads) |
-| Kafka (KafkaSendAction) | Code exécutable `xk6-kafka` v2.1.0 : `Producer` + `produce()` (import `k6/x/kafka`) |
+| Kafka (KafkaSendAction) | Code exécutable `xk6-kafka` v2.1.0 : `Producer` + `produce()` (import `k6/x/kafka`), `sasl`/`tls` depuis `security.protocol`/`sasl.mechanism`/`sasl.jaas.config`, `SchemaRegistry` + `SCHEMA_TYPE_AVRO` si `value.serializer` est Avro, `headers`, `acks`, `compression.type` |
+| SQL Connection (action avancée) | `const db_<conn> = sql.open(driver_<id>, DB_<CONN>_DSN)` au scope module (`k6/x/sql` + `k6/x/sql/driver/<id>`), DSN dérivée de l'URL JDBC, identifiants via `__ENV.DB_<CONN>_USER/_PASSWORD` |
+| SQL (UPDATE / QUERY) | `sqlExec(db, name, statement)` / `const rowsN = sqlQuery(...)` (wrappers chronométrés → métriques `sql_duration`, `sql_errors`) ; `variableName` → `sqlVariables(ctx, name, rows)` qui expose `${name}`, `${name_col}`, `${name_col_N}`, `${name_col_count}` comme NeoLoad |
+| SQL Disconnection | `db_<conn>.close()` dans `teardown()` |
 | Custom Action | Commenté avec warning |
 | Server | `const BASE_URL_* = __ENV.BASE_URL_* \|\| 'https://...'` |
 | Variable fichier CSV | `SharedArray` + `get_<var>()` (ligne courante), CSV copié dans `data/` |
@@ -290,6 +307,28 @@ CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0
 ```
 
 Les brokers sont surchargeables via `__ENV.KAFKA_BROKERS` (liste séparée par des virgules).
+Sécurité : `KAFKA_SASL_USERNAME` (préremplie depuis `sasl.jaas.config`), `KAFKA_SASL_PASSWORD` (**jamais copié**
+dans le script), `KAFKA_CA_PEM` (CA au format PEM, à exporter du truststore JKS NeoLoad avec
+`keytool -exportcert -rfc`), `KAFKA_TLS_INSECURE=true` pour ignorer la vérification TLS, `SCHEMA_REGISTRY_URL`.
+Les messages Avro sont sérialisés avec le schéma `<topic>-value` (ou `value.schema`) récupéré dans le registry.
+
+### Scripts avec SQL (xk6-sql)
+
+Les actions avancées `SQL Connection` / `SQL` / `SQL Disconnection` deviennent du code xk6-sql :
+
+```bash
+# k6 ≥ 1.x : le "binary provisioning" télécharge xk6-sql et le driver tout seul (k6 run suffit)
+k6 run --env DB_MAC_PASSWORD=secret k6-export/scripts/mon-parcours.js
+
+# Sinon, builder un k6 avec l'extension et le driver (postgres, mysql, sqlserver, azuresql, clickhouse, sqlite3)
+xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6-sql-driver-postgres@latest
+./k6 run --env DB_MAC_PASSWORD=secret k6-export/scripts/mon-parcours.js
+```
+
+Par connexion NeoLoad `<conn>` : `DB_<CONN>_USER`, `DB_<CONN>_PASSWORD` (jamais copié depuis NeoLoad, même en
+clair), `DB_<CONN>_DSN` (dérivée de l'URL JDBC, ex. `jdbc:postgresql://h:5432/db?sslmode=require` →
+`postgres://user:pwd@h:5432/db?sslmode=require`). Oracle/DB2 n'ont pas de driver xk6-sql officiel : le script
+contient un `TODO` et attend `DB_<CONN>_DSN`.
 
 ---
 
@@ -373,7 +412,7 @@ neoload-k6-core/src/main/kotlin/com/neotys/k6/
 neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 ├── NeoLoadK6Agent.java         # Java Agent (premain)
 ├── NeoLoadGuiInjector.java     # Injection Swing (menus, dialogs, tree popup)
-├── K6DesignTabInjector.java    # Onglet K6 dans le JTabbedPane Design + sync sélection + canal de debug
+├── K6DesignTabInjector.java    # Onglets K6 / K6 Kafka / K6 SQL dans le JTabbedPane Design + sync sélection + canal de debug
 ├── K6LivePanel.java            # Panneau : combo parcours, arbre NeoLoad, code K6, avertissements
 └── JsCodeView.java             # Vue code JS (coloration, numéros de ligne, surlignage de plage)
 
@@ -393,7 +432,8 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 30 tests couvrent : parsers (YAML + XML natif), générateurs, optimiseur, pipeline, LiveConverter/source map
+# 35 tests couvrent : parsers (YAML + XML natif, actions avancées SQL/Kafka), générateurs (HTTP, Kafka SASL/Avro, SQL),
+# optimiseur, pipeline, LiveConverter/source map/protocoles
 ```
 
 ### Ajouter un nouveau type d'extracteur
@@ -434,7 +474,8 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **NeoLoad JS runtime** | Le JS NeoLoad utilise `context.variableManager` — converti automatiquement mais revue manuelle recommandée |
 | **Variables fichier (changePolicy)** | Le `changePolicy` NeoLoad n'a pas d'équivalent exact en K6 |
 | **Protocoles non-HTTP** | SAP, Citrix → signalés comme non convertibles |
-| **Kafka** | Converti en code xk6-kafka v2.1.0 — nécessite un binaire k6 buildé avec `CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0` (le k6 standard ne connaît pas `k6/x/kafka`) |
+| **Kafka** | Converti en code xk6-kafka v2.1.0 — nécessite un binaire k6 buildé avec `CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0` (le k6 standard ne connaît pas `k6/x/kafka`, et le provisioning automatique ne couvre pas cette extension communautaire). Truststore JKS à exporter en PEM. Seule l'action d'envoi (`KafkaSendAction`) est convertie |
+| **SQL** | `autoCommit=false` / `batchSize` NeoLoad sans équivalent (xk6-sql est en auto-commit) ; plusieurs ordres dans un même `sqlStatement` peuvent être refusés par certains drivers ; Oracle et DB2 sans driver xk6-sql officiel |
 | **Résultats .db** | Format binaire propriétaire NeoLoad, non lisible directement → on utilise les rapports HTML |
 | **Onglet K6** | Lit le projet sur disque : les modifications non enregistrées dans NeoLoad ne sont pas visibles tant que le projet n'est pas sauvegardé (⌘S) |
 | **Ollama** | Doit être lancé avant (`ollama serve`), modèle 3b limité en qualité d'analyse |

@@ -34,6 +34,7 @@ class K6Generator {
         val imports = ImportCollector()
         val serverResolver = ServerResolver(project.servers)
         val extractorNames = VariableInliner.collectExtractorNames(userPath)
+        val sqlResultNames = VariableInliner.collectSqlResultNames(userPath)
 
         // Collect all variable names actually referenced in this User Path
         val referencedVarNames = collectReferencedVariables(userPath)
@@ -43,7 +44,7 @@ class K6Generator {
             variable.name in referencedVarNames
         }
 
-        val variableInliner = VariableInliner(relevantVariables, extractorNames)
+        val variableInliner = VariableInliner(relevantVariables, extractorNames, sqlResultNames)
 
         val context = GeneratorContext(
             imports = imports,
@@ -66,6 +67,10 @@ class K6Generator {
         // Generate Kafka producer declarations (xk6-kafka v2.1.0) if the path publishes to Kafka
         val kafkaSteps = KafkaGenerator.collectKafkaSteps(userPath)
         KafkaGenerator.generateDeclarations(kafkaSteps, body, context)
+
+        // Generate SQL connections (xk6-sql) if the path runs SQL statements
+        val sqlSteps = SqlGenerator.collectSqlSteps(userPath)
+        SqlGenerator.generateDeclarations(sqlSteps, body, context)
 
         // Generate K6 options (only if embedding scenario in script)
         if (embedScenario) {
@@ -123,9 +128,10 @@ class K6Generator {
         body.closeBlock()
         endMarker(body, context)
 
-        // Generate teardown() from User Path end (+ Kafka producer cleanup)
+        // Generate teardown() from User Path end (+ Kafka producer / SQL connection cleanup)
         val endSteps = userPath.end?.steps ?: emptyList()
-        if (endSteps.isNotEmpty() || kafkaSteps.isNotEmpty()) {
+        val needsTeardown = endSteps.isNotEmpty() || kafkaSteps.isNotEmpty() || context.sqlConnectionMap.isNotEmpty()
+        if (needsTeardown) {
             body.emptyLine()
             beginMarker(body, context, "end", "End")
             body.openBlock("export function teardown(data)")
@@ -136,6 +142,10 @@ class K6Generator {
             if (kafkaSteps.isNotEmpty()) {
                 if (endSteps.isNotEmpty()) body.emptyLine()
                 KafkaGenerator.generateTeardownCloses(body, context)
+            }
+            if (context.sqlConnectionMap.isNotEmpty()) {
+                if (endSteps.isNotEmpty() || kafkaSteps.isNotEmpty()) body.emptyLine()
+                SqlGenerator.generateTeardownCloses(body, context)
             }
             body.closeBlock()
             endMarker(body, context)
@@ -161,6 +171,8 @@ class K6Generator {
             userPathName = userPath.name,
             needsHelpers = imports.hasHelperImports(),
             needsKafka = kafkaSteps.isNotEmpty(),
+            needsSql = !sqlSteps.isEmpty,
+            sqlDrivers = sqlSteps.connections.mapNotNull { SqlGenerator.parseJdbcUrl(it.connectionUrl).driver?.id }.distinct(),
             sourceMap = extracted?.nodes ?: emptyList(),
         )
     }
@@ -185,6 +197,9 @@ class K6Generator {
         is SwitchStep -> Triple("switch", step.switch.name ?: "Switch", null)
         is JavaScriptStep -> Triple("javascript", step.name ?: "JavaScript", null)
         is KafkaSendStep -> Triple("kafka", step.name, step.topic)
+        is SqlConnectionStep -> Triple("sql-connection", step.name, step.connectionName)
+        is SqlStatementStep -> Triple("sql", step.name, "${step.type} (${step.connectionName})")
+        is SqlDisconnectionStep -> Triple("sql-disconnection", step.name, step.connectionName)
         is CustomActionStep -> Triple("custom", step.name ?: step.type, step.type)
     }
 
@@ -244,7 +259,11 @@ class K6Generator {
                     is KafkaSendStep -> {
                         scanString(step.key)
                         scanString(step.value)
+                        step.headers.values.forEach { scanString(it) }
                     }
+                    is SqlStatementStep -> scanString(step.statement)
+                    is SqlConnectionStep -> scanString(step.connectionUrl)
+                    is SqlDisconnectionStep -> {}
                     is CustomActionStep -> step.parameters.values.forEach { scanString(it) }
                 }
             }
@@ -476,6 +495,10 @@ class K6Generator {
                 KafkaGenerator.generate(step, builder, context)
             }
 
+            is SqlConnectionStep, is SqlStatementStep, is SqlDisconnectionStep -> {
+                SqlGenerator.generate(step, builder, context)
+            }
+
             is CustomActionStep -> {
                 builder.comment("WARNING: Custom action '${step.type}' — not convertible to K6")
                 builder.comment("Type: ${step.type}")
@@ -545,6 +568,10 @@ data class GeneratedScript(
     val needsHelpers: Boolean = false,
     /** True if the script uses xk6-kafka (needs a k6 binary built with the extension). */
     val needsKafka: Boolean = false,
+    /** True if the script uses xk6-sql (needs a k6 binary built with the extension and a driver). */
+    val needsSql: Boolean = false,
+    /** xk6-sql driver ids used by the script (postgres, mysql, ...). */
+    val sqlDrivers: List<String> = emptyList(),
     /** NeoLoad element → K6 line ranges (only filled when generated with sourceMap = true). */
     val sourceMap: List<SourceNode> = emptyList(),
 )

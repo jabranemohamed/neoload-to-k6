@@ -25,6 +25,40 @@ class K6LivePanel extends JPanel {
 
     private static final Color ACCENT = new Color(255, 103, 29);
 
+    /**
+     * Which User Paths a panel shows: every path ("K6"), only the ones publishing to Kafka
+     * ("K6 Kafka", xk6-kafka) or only the ones running SQL statements ("K6 SQL", xk6-sql).
+     */
+    enum Flavor {
+        ALL("K6", "Aperçu K6", null, "Aperçu K6 du parcours utilisateur sélectionné", null),
+        KAFKA("K6 Kafka", "Aperçu K6 · Kafka", LiveConverter.Protocol.KAFKA,
+                "Parcours utilisateur publiant sur Kafka, convertis en xk6-kafka",
+                "CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0"),
+        SQL("K6 SQL", "Aperçu K6 · SQL", LiveConverter.Protocol.SQL,
+                "Parcours utilisateur exécutant du SQL (actions avancées SQL), convertis en xk6-sql",
+                "xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6-sql-driver-postgres@latest");
+
+        final String tabTitle;
+        final String title;
+        final LiveConverter.Protocol protocol;
+        final String tooltip;
+        final String buildCommand;
+
+        Flavor(String tabTitle, String title, LiveConverter.Protocol protocol, String tooltip, String buildCommand) {
+            this.tabTitle = tabTitle;
+            this.title = title;
+            this.protocol = protocol;
+            this.tooltip = tooltip;
+            this.buildCommand = buildCommand;
+        }
+
+        String protocolLabel() {
+            return protocol == null ? "" : protocol == LiveConverter.Protocol.KAFKA ? "Kafka" : "SQL";
+        }
+    }
+
+    final Flavor flavor;
+
     private final LiveConverter converter = new LiveConverter();
     private volatile LiveConverter.LoadedProject loaded;
     private volatile String projectDir;
@@ -51,9 +85,16 @@ class K6LivePanel extends JPanel {
     private final JTextArea warningsArea = new JTextArea();
     private final JSplitPane codeSplit;
     private final javax.swing.Timer watchTimer;
+    private final JTextField buildField = new JTextField();
+    private final JLabel buildLabel = new JLabel();
 
     K6LivePanel() {
+        this(Flavor.ALL);
+    }
+
+    K6LivePanel(Flavor flavor) {
         super(new BorderLayout());
+        this.flavor = flavor;
         setBackground(Color.WHITE);
 
         // --- toolbar
@@ -65,7 +106,7 @@ class K6LivePanel extends JPanel {
 
         JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         left.setOpaque(false);
-        JLabel title = new JLabel("Aperçu K6", NeoLoadGuiInjector.loadK6Icon(), SwingConstants.LEFT);
+        JLabel title = new JLabel(flavor.title, NeoLoadGuiInjector.loadK6Icon(), SwingConstants.LEFT);
         title.setFont(title.getFont().deriveFont(Font.BOLD, 13f));
         left.add(title);
         left.add(Box.createHorizontalStrut(10));
@@ -96,7 +137,37 @@ class K6LivePanel extends JPanel {
         projectLabel.setForeground(new Color(140, 140, 140));
         projectLabel.setFont(projectLabel.getFont().deriveFont(11f));
         statusRow.add(projectLabel, BorderLayout.EAST);
-        toolbar.add(statusRow, BorderLayout.SOUTH);
+
+        if (flavor.buildCommand != null) {
+            // Extension band: the k6 binary must be built with the extension (xk6)
+            JPanel rows = new JPanel(new BorderLayout());
+            rows.setOpaque(false);
+            rows.add(statusRow, BorderLayout.NORTH);
+            JPanel band = new JPanel(new BorderLayout(8, 0));
+            band.setOpaque(false);
+            band.setBorder(BorderFactory.createEmptyBorder(5, 2, 0, 2));
+            buildLabel.setText("Binaire k6 requis (" + flavor.protocolLabel() + ") :");
+            buildLabel.setFont(buildLabel.getFont().deriveFont(Font.BOLD, 11f));
+            buildLabel.setForeground(new Color(90, 90, 90));
+            band.add(buildLabel, BorderLayout.WEST);
+            buildField.setText(flavor.buildCommand);
+            buildField.setEditable(false);
+            buildField.setFont(JsCodeView.monoFont().deriveFont(11f));
+            buildField.setBackground(new Color(245, 245, 245));
+            buildField.setToolTipText("Commande xk6 pour construire un k6 avec l'extension ; copiez-la puis lancez ./k6 run");
+            band.add(buildField, BorderLayout.CENTER);
+            JButton copyBuild = new JButton("Copier la commande");
+            copyBuild.setFont(copyBuild.getFont().deriveFont(11f));
+            copyBuild.addActionListener(e -> {
+                Toolkit.getDefaultToolkit().getSystemClipboard().setContents(new StringSelection(buildField.getText()), null);
+                setStatus("Commande xk6 copiée dans le presse-papiers", false);
+            });
+            band.add(copyBuild, BorderLayout.EAST);
+            rows.add(band, BorderLayout.SOUTH);
+            toolbar.add(rows, BorderLayout.SOUTH);
+        } else {
+            toolbar.add(statusRow, BorderLayout.SOUTH);
+        }
         add(toolbar, BorderLayout.NORTH);
 
         // --- tree
@@ -206,7 +277,7 @@ class K6LivePanel extends JPanel {
                     syncing = true;
                     try {
                         pathCombo.removeAllItems();
-                        for (String n : lp.getUserPathNames()) pathCombo.addItem(n);
+                        for (String n : visibleUserPaths(lp)) pathCombo.addItem(n);
                         if (keepPath != null && lp.getUserPathNames().contains(keepPath)) {
                             pathCombo.setSelectedItem(keepPath);
                         } else if (pathCombo.getItemCount() > 0) {
@@ -226,7 +297,11 @@ class K6LivePanel extends JPanel {
                     setButtonsEnabled(pathCombo.getItemCount() > 0);
                     if (pathCombo.getItemCount() == 0) {
                         working = false;
-                        setStatus("Aucun parcours utilisateur dans ce projet", true);
+                        setStatus(flavor.protocol == null
+                                ? "Aucun parcours utilisateur dans ce projet"
+                                : "Aucun parcours utilisateur n'utilise " + flavor.protocolLabel() + " dans ce projet ("
+                                    + lp.getUserPathNames().size() + " parcours, aucune action "
+                                    + (flavor.protocol == LiveConverter.Protocol.KAFKA ? "KafkaSendAction" : "SQL Connection / SQL") + ")", true);
                         showEmpty(lp.getWarnings());
                     } else {
                         convertSelected();
@@ -263,10 +338,18 @@ class K6LivePanel extends JPanel {
                     working = false;
                     int lines = code.lineCount();
                     int requests = countKind(script.getNodes(), "request");
-                    setStatus(script.getFileName() + " — " + lines + " lignes, " + requests + " requêtes"
+                    int kafka = countKind(script.getNodes(), "kafka");
+                    int sqlStatements = countKind(script.getNodes(), "sql");
+                    StringBuilder counts = new StringBuilder();
+                    if (requests > 0 || flavor.protocol == null) counts.append(requests).append(" requêtes");
+                    if (kafka > 0) counts.append(counts.length() > 0 ? ", " : "").append(kafka).append(" messages Kafka");
+                    if (sqlStatements > 0) counts.append(counts.length() > 0 ? ", " : "").append(sqlStatements).append(" requêtes SQL");
+                    setStatus(script.getFileName() + " — " + lines + " lignes, " + counts
                             + (script.getWarnings().isEmpty() ? "" : ", " + script.getWarnings().size() + " avertissement(s)")
                             + "  ·  Cliquez un élément pour surligner son code K6 ; enregistrez le projet (⌘S) pour actualiser.", false);
+                    updateBuildCommand(script);
                     applyPendingSelection();
+                    if (pendingSelection.isEmpty() && flavor.protocol != null) selectFirstOfFlavor(script);
                 });
             } catch (Throwable ex) {
                 NeoLoadK6Agent.log("K6 tab: conversion failed: " + ex);
@@ -277,6 +360,38 @@ class K6LivePanel extends JPanel {
                 });
             }
         }, "K6-Live-Convert").start();
+    }
+
+    /** User Paths listed in the combo: all of them, or only those using the flavor's protocol. */
+    private List<String> visibleUserPaths(LiveConverter.LoadedProject lp) {
+        return flavor.protocol == null ? lp.getUserPathNames() : lp.userPathsUsing(flavor.protocol);
+    }
+
+    /** The SQL build command names the drivers actually used by the script. */
+    private void updateBuildCommand(LiveConverter.LiveScript script) {
+        if (flavor != Flavor.SQL) return;
+        List<String> drivers = script.getSqlDrivers();
+        if (drivers.isEmpty()) { buildField.setText(flavor.buildCommand); return; }
+        StringBuilder sb = new StringBuilder("xk6 build --with github.com/grafana/xk6-sql@latest");
+        for (String d : drivers) sb.append(" --with github.com/grafana/xk6-sql-driver-").append(d).append("@latest");
+        buildField.setText(sb.toString());
+        buildField.setCaretPosition(0);
+    }
+
+    /** On the Kafka / SQL tabs, highlight the first element of that protocol when nothing else is selected. */
+    private void selectFirstOfFlavor(LiveConverter.LiveScript script) {
+        String kind = flavor.protocol == LiveConverter.Protocol.KAFKA ? "kafka" : "sql";
+        SourceNode first = findFirstKind(script.getNodes(), kind);
+        if (first != null) selectSourceNode(first);
+    }
+
+    private static SourceNode findFirstKind(List<SourceNode> nodes, String kind) {
+        for (SourceNode n : nodes) {
+            if (kind.equals(n.getKind())) return n;
+            SourceNode c = findFirstKind(n.getChildren(), kind);
+            if (c != null) return c;
+        }
+        return null;
     }
 
     private void checkProjectChanged() {
@@ -593,6 +708,9 @@ class K6LivePanel extends JPanel {
                 case "switch": badge(g, new Color(121, 85, 72), "≡"); break;
                 case "javascript": badge(g, new Color(240, 180, 0), "JS"); break;
                 case "kafka": badge(g, new Color(35, 35, 35), "K"); break;
+                case "sql": badge(g, new Color(51, 103, 145), "SQL"); break;
+                case "sql-connection": plug(g, new Color(46, 150, 80)); break;
+                case "sql-disconnection": plug(g, new Color(200, 40, 40)); break;
                 default: badge(g, new Color(120, 120, 120), "•"); break;
             }
             g.dispose();
@@ -620,9 +738,21 @@ class K6LivePanel extends JPanel {
             g.setColor(c);
             g.fillRoundRect(1, 1, 16, 14, 5, 5);
             g.setColor(Color.WHITE);
-            g.setFont(new Font("SansSerif", Font.BOLD, text.length() > 1 ? 8 : 10));
+            g.setFont(new Font("SansSerif", Font.BOLD, text.length() > 2 ? 6 : text.length() > 1 ? 8 : 10));
             FontMetrics fm = g.getFontMetrics();
             g.drawString(text, 9 - fm.stringWidth(text) / 2, 8 + fm.getAscent() / 2 - 1);
+        }
+
+        /** Database cylinder with a coloured connector dot (SQL connection / disconnection). */
+        private static void plug(Graphics2D g, Color c) {
+            g.setColor(new Color(51, 103, 145));
+            g.fillOval(2, 1, 11, 4);
+            g.fillRect(2, 3, 11, 9);
+            g.fillOval(2, 10, 11, 4);
+            g.setColor(new Color(255, 255, 255, 110));
+            g.fillOval(2, 1, 11, 4);
+            g.setColor(c);
+            g.fillOval(11, 9, 7, 7);
         }
 
         private static void clock(Graphics2D g) {
