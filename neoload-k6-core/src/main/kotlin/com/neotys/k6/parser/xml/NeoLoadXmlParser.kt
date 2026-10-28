@@ -42,7 +42,7 @@ class NeoLoadXmlParser {
     fun parse(projectDir: Path): ParseResult {
         val ctx = ParserContext(projectDir)
 
-        val doc = loadDocument(projectDir, ctx) ?: return ParseResult(NeoLoadProject(), ctx.warnings)
+        val (doc, storage) = loadDocument(projectDir, ctx) ?: return ParseResult(NeoLoadProject(), ctx.warnings)
 
         // Read project name from .nlp file
         val projectName = readProjectName(projectDir)
@@ -63,7 +63,7 @@ class NeoLoadXmlParser {
         val populations = parsePopulations(doc, ctx)
 
         // Parse scenarios from scenario.xml (separate file in config.zip)
-        val scenarios = parseScenarioXml(projectDir, ctx)
+        val scenarios = parseScenarioXml(storage, ctx)
 
         val project = NeoLoadProject(
             name = projectName,
@@ -95,35 +95,74 @@ class NeoLoadXmlParser {
         data class Team(val teamDir: Path) : Storage
     }
 
-    internal fun detectStorage(projectDir: Path): Storage? {
-        // 1. Path declared in the .nlp descriptor
+    /**
+     * Candidate storages of a project, most authoritative first. With `team.server.enabled=true`
+     * in the .nlp the project lives in `team/` and config.zip is only a cache NeoLoad rewrites
+     * (sometimes partially) when it opens the project, so team/ comes first in that case.
+     */
+    internal fun candidateStorages(projectDir: Path): List<Storage> {
+        val candidates = mutableListOf<Storage>()
+        val teamDir = projectDir.resolve("team")
+        val teamFirst = readNlpProperty(projectDir, "team.server.enabled")?.equals("true", ignoreCase = true) == true
+        if (teamFirst && Files.isDirectory(teamDir)) candidates.add(Storage.Team(teamDir))
+        // Path declared in the .nlp descriptor
         val declared = readNlpProperty(projectDir, "project.config.path")?.let { projectDir.resolve(it) }
         if (declared != null && declared.exists()) {
-            if (Files.isRegularFile(declared) && declared.name.endsWith(".zip", ignoreCase = true)) return Storage.Zip(declared)
-            if (Files.isDirectory(declared) && declared.resolve("repository.xml").exists()) return Storage.Directory(declared)
+            if (Files.isRegularFile(declared) && declared.name.endsWith(".zip", ignoreCase = true)) candidates.add(Storage.Zip(declared))
+            if (Files.isDirectory(declared) && declared.resolve("repository.xml").exists()) candidates.add(Storage.Directory(declared))
         }
-        // 2. Default native layouts
+        // Default native layouts
         val configZip = projectDir.resolve("config.zip")
-        if (configZip.exists()) return Storage.Zip(configZip)
+        if (configZip.exists()) candidates.add(Storage.Zip(configZip))
         val configDir = projectDir.resolve("config")
-        if (Files.isDirectory(configDir) && configDir.resolve("repository.xml").exists()) return Storage.Directory(configDir)
-        if (projectDir.resolve("repository.xml").exists()) return Storage.Directory(projectDir)
-        // 3. Collaboration storage
-        val teamDir = projectDir.resolve("team")
-        if (Files.isDirectory(teamDir)) return Storage.Team(teamDir)
-        return null
+        if (Files.isDirectory(configDir) && configDir.resolve("repository.xml").exists()) candidates.add(Storage.Directory(configDir))
+        if (projectDir.resolve("repository.xml").exists()) candidates.add(Storage.Directory(projectDir))
+        // Collaboration storage as a fallback
+        if (Files.isDirectory(teamDir)) candidates.add(Storage.Team(teamDir))
+        return candidates.distinct()
     }
 
-    private fun loadDocument(projectDir: Path, ctx: ParserContext): Document? {
-        return when (val storage = detectStorage(projectDir)) {
-            is Storage.Zip -> loadFromZip(storage.zip, ctx)
-            is Storage.Directory -> loadFromFile(storage.dir.resolve("repository.xml"), ctx)
-            is Storage.Team -> loadFromTeamDir(storage.teamDir, ctx)
-            null -> {
-                ctx.warn("No NeoLoad configuration found in $projectDir (config.zip, config/, repository.xml or team/)")
-                null
-            }
+    /** First candidate storage (for tools that only need to know where the project is). */
+    internal fun detectStorage(projectDir: Path): Storage? = candidateStorages(projectDir).firstOrNull()
+
+    /**
+     * Loads the repository document from the first storage that holds at least one User Path;
+     * a storage that cannot be read or has no `virtual-user` (e.g. a partial config.zip written
+     * by NeoLoad next to a team/ project) is skipped with a warning.
+     */
+    private fun loadDocument(projectDir: Path, ctx: ParserContext): Pair<Document, Storage>? {
+        val candidates = candidateStorages(projectDir)
+        if (candidates.isEmpty()) {
+            ctx.warn("No NeoLoad configuration found in $projectDir (config.zip, config/, repository.xml or team/)")
+            return null
         }
+        var fallback: Pair<Document, Storage>? = null
+        for (storage in candidates) {
+            val probe = ParserContext(projectDir)
+            val doc = when (storage) {
+                is Storage.Zip -> loadFromZip(storage.zip, probe)
+                is Storage.Directory -> loadFromFile(storage.dir.resolve("repository.xml"), probe)
+                is Storage.Team -> loadFromTeamDir(storage.teamDir, probe)
+            }
+            if (doc == null) {
+                if (candidates.size > 1) ctx.warn("${describe(storage, projectDir)} ignored: ${probe.warnings.joinToString("; ") { it.message }}")
+                else probe.warnings.forEach { ctx.warn(it.message) }
+                continue
+            }
+            if (doc.getElementsByTagName("virtual-user").length > 0) {
+                probe.warnings.forEach { ctx.warn(it.message) }
+                return doc to storage
+            }
+            if (candidates.size > 1) ctx.warn("${describe(storage, projectDir)} ignored: it contains no User Path")
+            if (fallback == null) fallback = doc to storage
+        }
+        return fallback
+    }
+
+    private fun describe(storage: Storage, projectDir: Path): String = when (storage) {
+        is Storage.Zip -> projectDir.relativize(storage.zip).toString()
+        is Storage.Directory -> projectDir.relativize(storage.dir).toString().ifEmpty { "repository.xml" }
+        is Storage.Team -> "team/"
     }
 
     /** Reads one property of the .nlp descriptor found in [projectDir], or null. */
@@ -1105,13 +1144,13 @@ class NeoLoadXmlParser {
      * Parses scenario.xml from config.zip to extract scenario definitions
      * with their population load policies (constant, rampup, peaks, custom).
      */
-    private fun parseScenarioXml(projectDir: Path, ctx: ParserContext): List<Scenario> {
+    private fun parseScenarioXml(storage: Storage, ctx: ParserContext): List<Scenario> {
         val factory = DocumentBuilderFactory.newInstance()
         factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
         factory.setFeature("http://xml.org/sax/features/validation", false)
         val builder = factory.newDocumentBuilder()
 
-        val doc: Document = when (val storage = detectStorage(projectDir)) {
+        val doc: Document = when (storage) {
             is Storage.Zip -> try {
                 ZipFile(storage.zip.toFile()).use { zip ->
                     val entry = zip.getEntry("scenario.xml") ?: return emptyList()
@@ -1149,7 +1188,6 @@ class NeoLoadXmlParser {
                 }
                 merged
             }
-            null -> return emptyList()
         }
 
         val scenarios = mutableListOf<Scenario>()

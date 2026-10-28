@@ -115,6 +115,17 @@ class NeoLoadTeamFormatTest {
         assertThat(scenario.content).contains("executor: 'ramping-vus'")
         assertThat(scenario.content).contains("{ duration: '3m', target: 4 }")
 
+        // NeoLoad writes a partial config.zip (settings only, empty scenario.xml) when it opens a team project:
+        // team/ must still win and nothing must be lost
+        java.util.zip.ZipOutputStream(Files.newOutputStream(loaded.projectDir.resolve("config.zip"))).use { zip ->
+            zip.putNextEntry(java.util.zip.ZipEntry("repository.xml")); zip.write("<repository><http-server hostname=\"x\" port=\"80\" uid=\"x\"/></repository>".toByteArray()); zip.closeEntry()
+            zip.putNextEntry(java.util.zip.ZipEntry("scenario.xml")); zip.write(" ".toByteArray()); zip.closeEntry()
+        }
+        val reloaded = converter.load(loaded.projectDir)
+        assertThat(reloaded.userPathNames).containsExactly("Scenario 6 - Lister")
+        assertThat(reloaded.scenarioNames).containsExactly("NOMINALE")
+        assertThat(reloaded.warnings).noneMatch { it.contains("ignored") } // team/ is first when team.server.enabled=true
+
         // a change to any fragment invalidates the signature
         val before = loaded.signature
         loaded.projectDir.resolve("team/vus/@scenario 6 - @lister/actions-container/delay.xml")

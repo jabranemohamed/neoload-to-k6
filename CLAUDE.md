@@ -268,7 +268,10 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **Collaboration** (team server / git, `team.server.enabled=true`) | dossier `team/` sans `config.zip` | tous les fragments XML de `team/` (`vus/<parcours>.xml` et ses sous-dossiers, `populations/`, `servers/`, `variables/`) fusionnés en un seul document ; scénarios dans `team/scenarios/*.xml` |
 | **YAML as-code** | Fichiers `.yaml`/`.yml` | Tous les YAML du répertoire |
 
-L'ordre de détection est dans `NeoLoadXmlParser.detectStorage`. Au format collaboration, les noms de fichiers
+L'ordre de détection est dans `NeoLoadXmlParser.candidateStorages` : `team/` d'abord si le `.nlp` contient
+`team.server.enabled=true` (NeoLoad réécrit alors un `config.zip` partiel, simple cache, en ouvrant le projet),
+puis le chemin déclaré, `config.zip`, `config/`, `repository.xml`, et `team/` en dernier recours ; un candidat
+illisible ou sans `virtual-user` est ignoré avec un avertissement et le suivant est essayé. Au format collaboration, les noms de fichiers
 encodent les caractères spéciaux (`@` = majuscule suivante, `#E9` = « é ») mais seuls les contenus XML sont lus.
 Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `js-libraries` sont ignorés.
 
