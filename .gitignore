@@ -23,3 +23,10 @@ local.properties
 
 # Logs
 *.log
+
+# NeoLoad runtime artefacts inside example projects
+example/**/results/
+example/**/sla_profiles/
+example/**/recorded-*/
+*.bak
+config.zip.*.bak

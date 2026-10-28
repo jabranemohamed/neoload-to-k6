@@ -33,7 +33,7 @@ object FlowControlGenerator {
                 stepGenerator(step, this, context)
             }
         }
-        builder.line("if (_whileCount >= $maxIter) { console.warn('While loop reached max iterations ($maxIter)'); }")
+        builder.line("if ($counterVar >= $maxIter) { console.warn('While loop reached max iterations ($maxIter)'); }")
     }
 
     fun generateIf(ifThenElse: IfThenElse, builder: K6ScriptBuilder, context: GeneratorContext, stepGenerator: (Step, K6ScriptBuilder, GeneratorContext) -> Unit) {

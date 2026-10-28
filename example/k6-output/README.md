@@ -4,7 +4,7 @@ Generated from NeoLoad project by **neoload-to-k6** plugin.
 
 ## Prerequisites
 
-- [K6 v2.1+](https://grafana.com/docs/k6/latest/get-started/installation/) installed
+- [K6 v2.3+](https://grafana.com/docs/k6/latest/get-started/installation/) installed
 - Node.js (optional, for syntax validation)
 
 ## Generated Scripts

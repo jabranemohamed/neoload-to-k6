@@ -44,6 +44,8 @@ data class GeneratorContext(
     val kafkaProducerMap: MutableMap<String, String> = mutableMapOf(),
     /** Unique-suffix counters for generated local variables (e.g. while-loop counters) */
     val nameCounters: MutableMap<String, Int> = mutableMapOf(),
+    /** Emit source-map marker comments around every NeoLoad element (see SourceMapMarkers) */
+    val sourceMap: Boolean = false,
 )
 
 /**

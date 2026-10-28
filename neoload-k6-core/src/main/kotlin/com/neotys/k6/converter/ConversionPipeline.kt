@@ -32,6 +32,12 @@ class ConversionPipeline {
     private val correlationDetector = CorrelationDetector()
 
     /**
+     * Detects the project format (native config.zip/repository.xml or as-code YAML)
+     * and parses it. Public so the GUI can parse once and generate many times.
+     */
+    fun parseProject(projectDir: java.nio.file.Path): ParseResult = detectAndParse(projectDir)
+
+    /**
      * Detects the project format and uses the appropriate parser.
      */
     private fun detectAndParse(projectDir: java.nio.file.Path): ParseResult {
@@ -220,6 +226,29 @@ class ConversionPipeline {
                 )
                 writer.writeScenario("all-scenarios.js", scenarioContent)
                 generatedFiles.add("scenarios/all-scenarios.js")
+            }
+        }
+
+        // Copy the CSV files of the file variables used by the converted User Paths to data/
+        val resolvedProjectDir = resolveProjectDir(config.projectDir)
+        val referencedNames = userPathsToConvert.flatMap { generator.collectReferencedVariables(it) }.toSet()
+        val copiedData = mutableSetOf<String>()
+        for (variable in project.variables.filterIsInstance<FileVariable>()) {
+            if (variable.name !in referencedNames) continue
+            val fileName = variable.path.substringAfterLast("/").substringAfterLast("\\")
+            if (fileName.isEmpty() || !copiedData.add(fileName)) continue
+            val source = resolvedProjectDir.resolve(variable.path)
+            if (source.exists()) {
+                writer.copyDataFile(source, fileName)
+                generatedFiles.add("data/$fileName")
+            } else {
+                allWarnings.add(ConversionWarning(
+                    level = WarningLevel.WARNING,
+                    category = "Data",
+                    message = "CSV file '${variable.path}' of variable '${variable.name}' not found in the project; " +
+                        "copy it to data/$fileName before running the script.",
+                    source = "Variable[${variable.name}]",
+                ))
             }
         }
 

@@ -24,7 +24,7 @@ object ReadmeGenerator {
 
         sb.appendLine("## Prerequisites")
         sb.appendLine()
-        sb.appendLine("- [K6 v2.1+](https://grafana.com/docs/k6/latest/get-started/installation/) installed")
+        sb.appendLine("- [K6 v2.3+](https://grafana.com/docs/k6/latest/get-started/installation/) installed")
         if (needsKafka) {
             sb.appendLine("- [xk6-kafka v2.1.0](https://github.com/mostafa/xk6-kafka) — some scripts publish to Kafka (see the Kafka section below)")
         }

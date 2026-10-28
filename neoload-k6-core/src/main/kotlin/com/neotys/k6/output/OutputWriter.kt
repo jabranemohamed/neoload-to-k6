@@ -48,6 +48,6 @@ class OutputWriter(private val outputDir: Path) {
     fun copyDataFile(source: Path, targetName: String) {
         val dataDir = outputDir.resolve("data")
         dataDir.createDirectories()
-        Files.copy(source, dataDir.resolve(targetName))
+        Files.copy(source, dataDir.resolve(targetName), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
     }
 }

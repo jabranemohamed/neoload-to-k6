@@ -15,9 +15,10 @@ import java.nio.file.Paths;
 /**
  * Injects K6 export into NeoLoad's Swing GUI.
  *
- * Two injection points:
+ * Three injection points:
  * 1. "Outils" menu → "Exporter vers K6..."
  * 2. User Path tree right-click → adds item to NeoLoad's OWN popup menu
+ * 3. Design view → "K6" tab after "Monitors & Connectors" (see K6DesignTabInjector)
  */
 public class NeoLoadGuiInjector {
 
@@ -28,7 +29,7 @@ public class NeoLoadGuiInjector {
     /**
      * Loads the K6 logo icon, with a programmatic fallback.
      */
-    private static Icon loadK6Icon() {
+    static Icon loadK6Icon() {
         if (k6Icon != null) return k6Icon;
 
         // Try loading from resources
@@ -370,6 +371,16 @@ public class NeoLoadGuiInjector {
         boolean menuOk = injectToolsMenu();
         boolean treeOk = injectTreePopup(mainFrame.getContentPane());
 
+        // 3. "K6" tab in the Design view (live preview of the selected User Path)
+        SwingUtilities.invokeLater(() -> {
+            try {
+                K6DesignTabInjector.install(mainFrame);
+            } catch (Throwable t) {
+                NeoLoadK6Agent.log("K6 tab injection failed: " + t);
+                t.printStackTrace(NeoLoadK6Agent.LOG);
+            }
+        });
+
         return menuOk; // Menu is the minimum requirement
     }
 
@@ -553,7 +564,7 @@ public class NeoLoadGuiInjector {
     // 3. EXPORT DIALOG
     // ==================
 
-    private static void showExportDialog(String userPathName) {
+    static void showExportDialog(String userPathName) {
         NeoLoadK6Agent.log("showExportDialog for: " + userPathName);
 
         String projectDir = detectProjectDir();
@@ -873,7 +884,7 @@ public class NeoLoadGuiInjector {
         }
     }
 
-    private static String detectProjectDir() {
+    static String detectProjectDir() {
         // Project name from the window title, e.g. "NeoLoad - [Vega_26_1_globale]"
         String projName = null;
         if (mainFrame != null) {

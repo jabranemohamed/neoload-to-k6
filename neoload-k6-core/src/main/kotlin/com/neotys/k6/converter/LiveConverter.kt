@@ -1,0 +1,102 @@
+package com.neotys.k6.converter
+
+import com.neotys.k6.generator.K6Generator
+import com.neotys.k6.generator.SourceNode
+import com.neotys.k6.model.NeoLoadProject
+import java.nio.file.Files
+import java.nio.file.Path
+import kotlin.io.path.extension
+import kotlin.io.path.getLastModifiedTime
+import kotlin.io.path.isDirectory
+import kotlin.io.path.isRegularFile
+
+/**
+ * In-memory conversion of a single User Path, with a source map, for live previews
+ * (e.g. the K6 tab injected in the NeoLoad GUI). Nothing is written to disk.
+ */
+class LiveConverter {
+
+    private val pipeline = ConversionPipeline()
+    private val generator = K6Generator()
+
+    /** A parsed NeoLoad project together with the signature of the files it was read from. */
+    data class LoadedProject(
+        val projectDir: Path,
+        val project: NeoLoadProject,
+        val warnings: List<String>,
+        val signature: Long,
+    ) {
+        val userPathNames: List<String> get() = project.userPaths.map { it.name }
+    }
+
+    /** The K6 script of one User Path plus the NeoLoad element → K6 lines mapping. */
+    data class LiveScript(
+        val userPathName: String,
+        val fileName: String,
+        val content: String,
+        val nodes: List<SourceNode>,
+        val warnings: List<String>,
+    )
+
+    /** Parses the project (native config.zip/repository.xml or as-code YAML). */
+    fun load(projectDir: Path): LoadedProject {
+        val result = pipeline.parseProject(projectDir)
+        return LoadedProject(
+            projectDir = projectDir,
+            project = result.project,
+            warnings = result.warnings.map { it.message },
+            signature = signature(projectDir),
+        )
+    }
+
+    /** Reloads the project only if its files changed since [loaded] was read. */
+    fun reloadIfChanged(loaded: LoadedProject): LoadedProject =
+        if (signature(loaded.projectDir) != loaded.signature) load(loaded.projectDir) else loaded
+
+    /**
+     * Generates the K6 script of [userPathName] with embedded scenario options and
+     * a source map. Throws [IllegalArgumentException] if the User Path does not exist.
+     */
+    fun convert(loaded: LoadedProject, userPathName: String, scenarioName: String? = null): LiveScript {
+        val project = loaded.project
+        val userPath = project.userPaths.find { it.name == userPathName }
+            ?: throw IllegalArgumentException("User Path '$userPathName' not found in project '${project.name}'")
+        val scenario = scenarioName?.let { name -> project.scenarios.find { it.name == name } }
+            ?: project.scenarios.firstOrNull()
+
+        val script = generator.generate(
+            userPath = userPath,
+            project = project,
+            scenario = scenario,
+            embedScenario = true,
+            sourceMap = true,
+        )
+        return LiveScript(
+            userPathName = userPathName,
+            fileName = script.fileName,
+            content = script.content,
+            nodes = script.sourceMap,
+            warnings = script.warnings,
+        )
+    }
+
+    /**
+     * Cheap change signature of a project directory: last-modified time of config.zip /
+     * repository.xml / .nlp, or of the YAML files for as-code projects.
+     */
+    fun signature(projectDir: Path): Long {
+        val dir = if (projectDir.extension.equals("nlp", ignoreCase = true)) projectDir.parent ?: projectDir else projectDir
+        if (!dir.isDirectory()) return 0L
+        var sig = 0L
+        Files.list(dir).use { stream ->
+            stream.filter { it.isRegularFile() }
+                .filter { p ->
+                    val n = p.fileName.toString().lowercase()
+                    n == "config.zip" || n == "repository.xml" || n.endsWith(".nlp") ||
+                        n.endsWith(".yaml") || n.endsWith(".yml")
+                }
+                .forEach { p -> sig = 31 * sig + p.getLastModifiedTime().toMillis() + p.fileName.toString().hashCode() }
+        }
+        return sig
+    }
+}

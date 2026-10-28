@@ -4,7 +4,8 @@
 
 Ce projet contient **2 plugins NeoLoad** intégrés dans l'interface graphique via un Java Agent :
 
-1. **Export vers K6** — Convertit les Parcours Utilisateur NeoLoad en scripts K6
+1. **Export vers K6** — Convertit les Parcours Utilisateur NeoLoad en scripts K6, avec un onglet
+   **Design → K6** d'aperçu en direct (arbre NeoLoad ↔ code K6 surligné)
 2. **Analyse des résultats avec IA** — Analyse les résultats de test via Ollama (local) ou Claude API
 
 ---
@@ -18,7 +19,9 @@ neoload-to-k6/
 ├── neoload-k6-gui/             # Plugin GUI NeoLoad (Java Agent Swing)
 ├── neoload-k6-action/          # Custom Action NeoLoad (palette d'actions)
 ├── neoload-results-analyzer/   # Analyse des résultats avec LLM
-└── example/                    # Projet NeoLoad de démonstration
+└── example/                    # Projets NeoLoad de démonstration
+    ├── neoload-project/        #   as-code YAML (default.yaml) + sortie K6 attendue (k6-output/)
+    └── neoload-native-project/ #   natif (.nlp + config.zip) : K6_Demo, cible https://quickpizza.grafana.com
 ```
 
 ### Modules
@@ -36,9 +39,9 @@ neoload-to-k6/
 ## Prérequis
 
 - **JDK 21** (NeoLoad 2025.x)
-- **NeoLoad 2025.3** installé dans `~/Applications/NeoLoad 2025.3/`
+- **NeoLoad 2025.3 ou 2026.x** installé (ex. `/Applications/NeoLoad 2026.2/` ou `~/Applications/NeoLoad 2025.3/`)
 - **Gradle 8.10** (wrapper inclus dans le projet)
-- **k6 v2.1+** pour exécuter les scripts générés
+- **k6 v2.3+** pour exécuter les scripts générés
 - **xk6-kafka v2.1.0** si les parcours contiennent des actions Kafka (binaire k6 custom, voir section Kafka)
 - **Ollama** (optionnel, pour l'analyse IA locale gratuite)
 
@@ -80,23 +83,28 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
 ### 1. Copier le JAR
 
 ```bash
+# adapter le chemin à votre installation (ex. /Applications/NeoLoad 2026.2/)
 cp neoload-k6-gui/build/libs/neoload-k6-gui-1.0.0.jar \
-   ~/Applications/NeoLoad\ 2025.3/extlib/neoload-k6-gui.jar
+   "/Applications/NeoLoad 2026.2/extlib/neoload-k6-gui.jar"
 ```
 
 ### 2. Ajouter le Java Agent
 
-Éditer `~/Applications/NeoLoad 2025.3/bin/NeoLoadGUI.vmoptions` et ajouter à la fin :
+Éditer `<NeoLoad>/bin/NeoLoadGUI.vmoptions` et ajouter à la fin (chemin absolu du JAR) :
 
 ```
--javaagent:/Users/ONSHENI/Applications/NeoLoad 2025.3/extlib/neoload-k6-gui.jar
+-javaagent:/Applications/NeoLoad 2026.2/extlib/neoload-k6-gui.jar
 ```
 
 ### 3. Redémarrer NeoLoad
 
-Fermer complètement NeoLoad et le relancer. Deux nouvelles entrées apparaissent dans le menu **Outils** :
+Fermer complètement NeoLoad et le relancer (macOS : `osascript -e 'tell application "NeoLoadGUI" to quit'`
+puis `open -a "/Applications/NeoLoad 2026.2/bin/NeoLoadGUI.app" --args -project <projet>.nlp`).
+Deux nouvelles entrées apparaissent dans le menu **Outils** (ou **Tools**) :
 - **Exporter vers K6...**
 - **Analyser les résultats avec Claude...**
+
+et un onglet **K6** apparaît dans **Design**, après **Monitors & Connectors**.
 
 ### Vérification
 
@@ -109,6 +117,7 @@ Vous devez voir :
 ```
 [NeoLoad-K6] Agent premain() called. Starting injection thread...
 [NeoLoad-K6] ✅ Injection successful on attempt X
+[NeoLoad-K6] ✅ K6 tab inserted at index 3 of [User Paths, Populations, Monitors & Connectors, K6]
 ```
 
 ---
@@ -121,6 +130,45 @@ Vous devez voir :
 2. Le projet est auto-détecté
 3. Sélectionner un parcours ou laisser vide pour tout exporter
 4. Cliquer **Exporter**
+
+### Onglet « K6 » (aperçu en direct)
+
+Le plugin ajoute un onglet **K6** après **Monitors & Connectors** dans la vue **Design**
+(c'est un vrai onglet du `JTabbedPane` de NeoLoad, inséré par `K6DesignTabInjector`).
+
+- Le parcours sélectionné dans la liste est converti **en mémoire** (`LiveConverter`, rien n'est écrit
+  sur disque) et affiché avec coloration syntaxique (`JsCodeView`).
+- À gauche, l'arbre des éléments NeoLoad (Init/Actions/End, transactions, requêtes, délais, boucles,
+  conditions, JS…) avec les numéros de lignes K6 correspondants.
+- **Cliquer un élément surligne son code K6** : transaction → `group(...)`, requête → appel `http.*` +
+  extracteurs + `check`, boucle → `for`, etc. Cliquer dans le code sélectionne l'élément.
+- **La sélection faite dans l'arbre NeoLoad (onglet User Paths) est reprise** à l'ouverture de l'onglet K6 :
+  sélectionner une requête dans NeoLoad puis cliquer K6 montre directement son code.
+- L'aperçu se recharge quand le projet est **enregistré** (⌘S : NeoLoad réécrit `config.zip`), ou via
+  **Actualiser**. Boutons **Exporter…** (dialogue d'export classique), **Copier**, **Enregistrer…**.
+
+Le mapping élément → lignes vient de marqueurs `// @nl:begin:<kind>:<name>` / `// @nl:end` émis par
+`K6Generator` quand `sourceMap = true`, puis extraits et supprimés par `SourceMapExtractor` (voir
+`generator/SourceMap.kt`). Les scripts exportés en fichiers ne contiennent jamais ces marqueurs.
+
+#### Canal de debug (sans piloter l'écran)
+
+Le plugin lit toutes les 2 s le fichier `~/.neotys/neoload-k6-cmd.request` (une commande par ligne, le
+fichier est supprimé après exécution) :
+
+```
+tab                                   # sélectionne l'onglet K6
+tab-userpaths                         # revient sur User Paths
+select Parcours|Actions|Tx|/api/x     # sélectionne un nœud de l'arbre NeoLoad (libellés séparés par |)
+capture                               # écrit ~/.neotys/neoload-k6-capture.png (rendu de la fenêtre)
+```
+
+Exemple de vérification complète :
+```bash
+echo "select Parcours_Commande_Pizza|Actions|03 - Commande|/api/pizza" > ~/.neotys/neoload-k6-cmd.request; sleep 3
+echo "tab" > ~/.neotys/neoload-k6-cmd.request; sleep 6
+echo "capture" > ~/.neotys/neoload-k6-cmd.request; sleep 3; open ~/.neotys/neoload-k6-capture.png
+```
 
 ### Depuis le CLI
 
@@ -168,7 +216,6 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | Assertion status | `check(res, { 'name': r => r.status === 200 })` |
 | Delay / Think time | `sleep(seconds)` |
 | Variable constante | `const VAR = __ENV.VAR \|\| 'default'` |
-| Variable fichier CSV | `SharedArray` + parsing CSV |
 | Variable compteur | Closure avec incrément |
 | Variable random | `Math.random()` |
 | Variable JavaScript | Inline converti (`context.variableManager` → `ctx.`) |
@@ -182,6 +229,7 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | Kafka (KafkaSendAction) | Code exécutable `xk6-kafka` v2.1.0 : `Producer` + `produce()` (import `k6/x/kafka`) |
 | Custom Action | Commenté avec warning |
 | Server | `const BASE_URL_* = __ENV.BASE_URL_* \|\| 'https://...'` |
+| Variable fichier CSV | `SharedArray` + `get_<var>()` (ligne courante), CSV copié dans `data/` |
 | Scénario constant | `executor: 'constant-vus'` |
 | Scénario rampup | `executor: 'ramping-vus'` |
 | SLA Profile | `options.thresholds` |
@@ -209,7 +257,7 @@ k6-export/
 
 ### Exécuter un script K6 généré
 
-Les scripts générés ciblent **k6 v2.1**.
+Les scripts générés ciblent **k6 v2.3**.
 
 ```bash
 # Run basique
@@ -318,13 +366,16 @@ neoload-k6-core/src/main/kotlin/com/neotys/k6/
 ├── parser/         # Parsing YAML NeoLoad
 │   └── xml/        # Parsing XML natif (repository.xml)
 ├── transform/      # Résolution serveurs, variables, corrélations
-├── generator/      # Génération code K6 (RequestGenerator, ExtractorGenerator, etc.)
-├── converter/      # Pipeline de conversion + rapport
-└── output/         # Écriture fichiers (scripts, helpers, README)
+├── generator/      # Génération code K6 (RequestGenerator, ExtractorGenerator, SourceMap, etc.)
+├── converter/      # Pipeline de conversion + rapport ; LiveConverter (conversion en mémoire + source map)
+└── output/         # Écriture fichiers (scripts, helpers, README, data/)
 
 neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 ├── NeoLoadK6Agent.java         # Java Agent (premain)
-└── NeoLoadGuiInjector.java     # Injection Swing (menus, dialogs, tree popup)
+├── NeoLoadGuiInjector.java     # Injection Swing (menus, dialogs, tree popup)
+├── K6DesignTabInjector.java    # Onglet K6 dans le JTabbedPane Design + sync sélection + canal de debug
+├── K6LivePanel.java            # Panneau : combo parcours, arbre NeoLoad, code K6, avertissements
+└── JsCodeView.java             # Vue code JS (coloration, numéros de ligne, surlignage de plage)
 
 neoload-results-analyzer/src/main/java/com/neotys/k6/analyzer/
 ├── ResultsData.java            # Modèle de données résultats
@@ -342,7 +393,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 17 tests couvrent : parsers, générateurs, pipeline complet, filtrage
+# 30 tests couvrent : parsers (YAML + XML natif), générateurs, optimiseur, pipeline, LiveConverter/source map
 ```
 
 ### Ajouter un nouveau type d'extracteur
@@ -385,4 +436,5 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **Protocoles non-HTTP** | SAP, Citrix → signalés comme non convertibles |
 | **Kafka** | Converti en code xk6-kafka v2.1.0 — nécessite un binaire k6 buildé avec `CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0` (le k6 standard ne connaît pas `k6/x/kafka`) |
 | **Résultats .db** | Format binaire propriétaire NeoLoad, non lisible directement → on utilise les rapports HTML |
+| **Onglet K6** | Lit le projet sur disque : les modifications non enregistrées dans NeoLoad ne sont pas visibles tant que le projet n'est pas sauvegardé (⌘S) |
 | **Ollama** | Doit être lancé avant (`ollama serve`), modèle 3b limité en qualité d'analyse |

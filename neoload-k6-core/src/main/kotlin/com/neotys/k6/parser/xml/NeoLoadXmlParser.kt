@@ -632,7 +632,11 @@ class NeoLoadXmlParser {
     }
 
     private fun parseLoopAction(el: Element, uidIndex: Map<String, Element>, ctx: ParserContext): Step {
-        val count = el.getAttribute("loopCount").toIntOrNull() ?: el.getAttribute("count").toIntOrNull() ?: 1
+        // NeoLoad stores the iteration count in the "loop" attribute (older exports: loopCount/count)
+        val count = el.getAttribute("loop").toIntOrNull()
+            ?: el.getAttribute("loopCount").toIntOrNull()
+            ?: el.getAttribute("count").toIntOrNull()
+            ?: 1
         val steps = resolveEmbeddedActions(el, uidIndex, ctx)
         return LoopStep(Loop(
             name = el.getAttribute("name").ifEmpty { null },
@@ -777,10 +781,13 @@ class NeoLoadXmlParser {
         val extractType = el.getAttribute("extractType").toIntOrNull() ?: 0
 
         // NeoLoad extractType: 0=Headers, 1=Body, 2=Both, 3=XPath, 4=JSONPath, 5=RegExp, 6=Header name
-        val jsonpath: String? = if (extractType == 4 || (regExp.isEmpty() && xpath.isEmpty())) {
+        // JSONPath extractors store their expression in the "jsonpath" attribute
+        val jsonpathAttr = el.getAttribute("jsonpath")
+        val jsonpath: String? = if (jsonpathAttr.isNotEmpty()) {
+            jsonpathAttr
+        } else if (extractType == 4 || (regExp.isEmpty() && xpath.isEmpty())) {
             // Try to build from startsWithSimple/endsWithSimple for JSON
             val starts = el.getAttribute("startsWithSimple")
-            val ends = el.getAttribute("endsWithSimple")
             if (starts.isNotEmpty()) "$.${starts.removeSuffix("\":").removeSuffix("\":")}" else null
         } else null
 
@@ -812,10 +819,15 @@ class NeoLoadXmlParser {
         val parent = assertionsEl.item(0) as Element
 
         forEachChildElement(parent, "assertion-content") { assertEl ->
-            val content = assertEl.textContent.trim()
-            val negate = assertEl.getAttribute("not") == "true"
+            // NeoLoad stores the expected text in the "pattern" attribute (notType = negation)
+            val content = assertEl.getAttribute("pattern").ifEmpty { assertEl.textContent.trim() }
+            val negate = assertEl.getAttribute("notType") == "true" || assertEl.getAttribute("not") == "true"
             if (content.isNotEmpty()) {
-                assertions.add(Assertion(contains = content, not = negate))
+                assertions.add(Assertion(
+                    name = assertEl.getAttribute("name").ifEmpty { null },
+                    contains = content,
+                    not = negate,
+                ))
             }
         }
 

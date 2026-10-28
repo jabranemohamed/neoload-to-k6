@@ -21,12 +21,15 @@ class K6Generator {
      *
      * @param embedScenario if true, embeds `export const options` in the script.
      *                      if false, scenario options are in a separate file.
+     * @param sourceMap     if true, every NeoLoad element is mapped to its K6 lines
+     *                      (see [GeneratedScript.sourceMap]); the script itself is unchanged.
      */
     fun generate(
         userPath: UserPath,
         project: NeoLoadProject,
         scenario: Scenario? = null,
         embedScenario: Boolean = true,
+        sourceMap: Boolean = false,
     ): GeneratedScript {
         val imports = ImportCollector()
         val serverResolver = ServerResolver(project.servers)
@@ -46,6 +49,7 @@ class K6Generator {
             imports = imports,
             variableInliner = variableInliner,
             serverResolver = serverResolver,
+            sourceMap = sourceMap,
         )
 
         val body = K6ScriptBuilder()
@@ -75,16 +79,19 @@ class K6Generator {
         userPath.init?.let { init ->
             if (init.steps.isNotEmpty()) {
                 body.emptyLine()
+                beginMarker(body, context, "init", "Init")
                 body.openBlock("export function setup()")
                 body.line("let ctx = {};")
                 generateSteps(init.steps, body, context)
                 body.line("return ctx;")
                 body.closeBlock()
+                endMarker(body, context)
             }
         }
 
         // Generate default function from User Path actions
         body.emptyLine()
+        beginMarker(body, context, "actions", "Actions")
         val hasInit = userPath.init?.steps?.isNotEmpty() == true
         if (hasInit) {
             body.openBlock("export default function (data)")
@@ -114,11 +121,13 @@ class K6Generator {
         }
 
         body.closeBlock()
+        endMarker(body, context)
 
         // Generate teardown() from User Path end (+ Kafka producer cleanup)
         val endSteps = userPath.end?.steps ?: emptyList()
         if (endSteps.isNotEmpty() || kafkaSteps.isNotEmpty()) {
             body.emptyLine()
+            beginMarker(body, context, "end", "End")
             body.openBlock("export function teardown(data)")
             if (endSteps.isNotEmpty()) {
                 body.line("let ctx = {};")
@@ -129,6 +138,7 @@ class K6Generator {
                 KafkaGenerator.generateTeardownCloses(body, context)
             }
             body.closeBlock()
+            endMarker(body, context)
         }
 
         // Assemble final script: imports + body
@@ -141,21 +151,48 @@ class K6Generator {
         val rawContent = finalScript.build()
         val optimizedContent = ScriptOptimizer.optimize(rawContent)
 
+        // Source map: turn the marker comments into a node tree and strip them from the script
+        val extracted = if (sourceMap) SourceMapExtractor.extract(optimizedContent) else null
+
         return GeneratedScript(
             fileName = "${SanitizeName.toFileName(userPath.name)}.js",
-            content = optimizedContent,
+            content = extracted?.content ?: optimizedContent,
             warnings = context.warnings,
             userPathName = userPath.name,
             needsHelpers = imports.hasHelperImports(),
             needsKafka = kafkaSteps.isNotEmpty(),
+            sourceMap = extracted?.nodes ?: emptyList(),
         )
+    }
+
+    private fun beginMarker(builder: K6ScriptBuilder, context: GeneratorContext, kind: String, name: String, detail: String? = null) {
+        if (context.sourceMap) builder.line(SourceMapMarkers.begin(kind, name, detail))
+    }
+
+    private fun endMarker(builder: K6ScriptBuilder, context: GeneratorContext) {
+        if (context.sourceMap) builder.line(SourceMapMarkers.end())
+    }
+
+    /** Source-map kind, display name (as NeoLoad shows it in its tree) and detail of a step. */
+    private fun describeStep(step: Step): Triple<String, String, String?> = when (step) {
+        is RequestStep -> Triple("request", step.request.name ?: step.request.url, "${step.request.method} ${step.request.url}")
+        is TransactionStep -> Triple("transaction", step.transaction.name, null)
+        is DelayStep -> Triple("delay", step.name ?: "Delay", step.duration)
+        is ThinkTimeStep -> Triple("thinktime", step.name ?: "Think time", step.duration)
+        is LoopStep -> Triple("loop", step.loop.name ?: "Loop", "x ${step.loop.count}")
+        is WhileStep -> Triple("while", step.whileLoop.name ?: "While", null)
+        is IfStep -> Triple("if", step.ifThenElse.name ?: "If", null)
+        is SwitchStep -> Triple("switch", step.switch.name ?: "Switch", null)
+        is JavaScriptStep -> Triple("javascript", step.name ?: "JavaScript", null)
+        is KafkaSendStep -> Triple("kafka", step.name, step.topic)
+        is CustomActionStep -> Triple("custom", step.name ?: step.type, step.type)
     }
 
     /**
      * Scans a User Path and collects all variable names that are actually referenced.
      * Looks for ${varName} patterns in URLs, headers, bodies, conditions, and JS scripts.
      */
-    private fun collectReferencedVariables(userPath: UserPath): Set<String> {
+    fun collectReferencedVariables(userPath: UserPath): Set<String> {
         val refs = mutableSetOf<String>()
         val varPattern = Regex("\\$\\{([^}]+)}")
 
@@ -352,6 +389,17 @@ class K6Generator {
      * Generates K6 code for a single step.
      */
     private fun generateStep(step: Step, builder: K6ScriptBuilder, context: GeneratorContext) {
+        if (!context.sourceMap) {
+            generateStepBody(step, builder, context)
+            return
+        }
+        val (kind, name, detail) = describeStep(step)
+        beginMarker(builder, context, kind, name, detail)
+        generateStepBody(step, builder, context)
+        endMarker(builder, context)
+    }
+
+    private fun generateStepBody(step: Step, builder: K6ScriptBuilder, context: GeneratorContext) {
         // Check protocol generators first
         for (pg in protocolGenerators) {
             if (pg.canHandle(step)) {
@@ -497,4 +545,6 @@ data class GeneratedScript(
     val needsHelpers: Boolean = false,
     /** True if the script uses xk6-kafka (needs a k6 binary built with the extension). */
     val needsKafka: Boolean = false,
+    /** NeoLoad element → K6 line ranges (only filled when generated with sourceMap = true). */
+    val sourceMap: List<SourceNode> = emptyList(),
 )

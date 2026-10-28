@@ -43,7 +43,7 @@ object VariableGenerator {
         builder.emptyLine()
         builder.comment("File variable: ${variable.name} (from $fileName)")
         builder.openBlock("const data_$varName = new SharedArray('$varName', function ()")
-            .line("return open('./data/$fileName').split('\\n')")
+            .line("return open('../data/$fileName').split('\\n') // path relative to scripts/")
             .line("  .filter(line => line.trim() !== '')")
         if (variable.isFirstLineHeader) {
             builder.line("  .slice(1) // skip header")
