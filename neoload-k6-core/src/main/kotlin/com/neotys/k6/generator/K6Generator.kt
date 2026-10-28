@@ -51,6 +51,7 @@ class K6Generator {
             variableInliner = variableInliner,
             serverResolver = serverResolver,
             sourceMap = sourceMap,
+            definedElsewhere = definedElsewhere(project),
         )
 
         val body = K6ScriptBuilder()
@@ -168,6 +169,7 @@ class K6Generator {
             fileName = "${SanitizeName.toFileName(userPath.name)}.js",
             content = extracted?.content ?: optimizedContent,
             warnings = context.warnings,
+            issues = context.issues,
             userPathName = userPath.name,
             needsHelpers = imports.hasHelperImports(),
             needsKafka = kafkaSteps.isNotEmpty(),
@@ -176,6 +178,20 @@ class K6Generator {
             sourceMap = extracted?.nodes ?: emptyList(),
         )
     }
+
+    /** Variable name → names of the User Paths whose requests/scripts define it (cached per project). */
+    private fun definedElsewhere(project: NeoLoadProject): Map<String, List<String>> {
+        val cached = definedElsewhereCache[project]
+        if (cached != null) return cached
+        val map = mutableMapOf<String, MutableList<String>>()
+        for (up in project.userPaths) {
+            for (name in VariableInliner.collectExtractorNames(up)) map.getOrPut(name) { mutableListOf() }.add(up.name)
+        }
+        definedElsewhereCache[project] = map
+        return map
+    }
+
+    private val definedElsewhereCache = java.util.WeakHashMap<NeoLoadProject, Map<String, List<String>>>()
 
     private fun beginMarker(builder: K6ScriptBuilder, context: GeneratorContext, kind: String, name: String, detail: String? = null) {
         if (context.sourceMap) builder.line(SourceMapMarkers.begin(kind, name, detail))
@@ -408,14 +424,31 @@ class K6Generator {
      * Generates K6 code for a single step.
      */
     private fun generateStep(step: Step, builder: K6ScriptBuilder, context: GeneratorContext) {
-        if (!context.sourceMap) {
-            generateStepBody(step, builder, context)
-            return
-        }
         val (kind, name, detail) = describeStep(step)
-        beginMarker(builder, context, kind, name, detail)
+        val occurrence = context.nameCounters.merge("occurrence:$kind\u0000$name", 1, Int::plus)!! - 1
+        if (context.sourceMap) beginMarker(builder, context, kind, name, detail)
+        val issuesBefore = context.issues.size
         generateStepBody(step, builder, context)
-        endMarker(builder, context)
+        if (context.sourceMap) endMarker(builder, context)
+        // Issues raised inside this element (extractors) get its occurrence index
+        for (i in issuesBefore until context.issues.size) {
+            val issue = context.issues[i]
+            if (issue.stepKind == kind && issue.stepName == name && issue.occurrence == 0) context.issues[i] = issue.copy(occurrence = occurrence)
+        }
+        // References that matched nothing while generating this element → one error per variable,
+        // attributed to the innermost element (nested steps run this first and claim their entries)
+        val unresolved = context.variableInliner.unresolved
+        val seenHere = mutableSetOf<String>()
+        for (i in context.unresolvedReported until unresolved.size) {
+            val variable = unresolved[i]
+            if (!seenHere.add(variable)) continue // once per element
+            val elsewhere = context.definedElsewhere[variable.substringBefore('.')] ?: emptyList()
+            val hint = if (elsewhere.isEmpty()) "aucune variable du projet, aucun extracteur ni script JS ne la définit (élément désactivé ou extracteur manquant ?)"
+                else "elle n'est extraite dans aucun élément de ce parcours, mais l'est dans ${elsewhere.size} autre(s) parcours (${elsewhere.take(3).joinToString(", ")}${if (elsewhere.size > 3) ", …" else ""}) : extracteur manquant ici ?"
+            context.issues.add(ConversionIssue(IssueLevel.ERROR,
+                "Variable \${$variable} non résolue : $hint", kind, name, variable, occurrence))
+        }
+        context.unresolvedReported = unresolved.size
     }
 
     private fun generateStepBody(step: Step, builder: K6ScriptBuilder, context: GeneratorContext) {
@@ -480,9 +513,11 @@ class K6Generator {
                 step.name?.let { builder.comment("JavaScript: $it") }
                 builder.comment("NOTE: NeoLoad JavaScript — may need manual adaptation for K6 runtime")
                 context.warnings.add("JavaScript step '${step.name ?: "inline"}': NeoLoad JS may use APIs not available in K6")
+                // NeoLoad getValue("x") calls were turned into `${x}` references: resolve them like everywhere else
+                val resolvedScript = context.variableInliner.resolveString(step.script).value
                 // Wrap in try-catch for safety
                 builder.openBlock("try")
-                for (line in step.script.lines()) {
+                for (line in resolvedScript.lines()) {
                     builder.line(line)
                 }
                 builder.closeBlock()
@@ -566,6 +601,8 @@ data class GeneratedScript(
     val warnings: List<String>,
     val userPathName: String,
     val needsHelpers: Boolean = false,
+    /** Element-level problems (unresolved variables, extractors not converted). */
+    val issues: List<ConversionIssue> = emptyList(),
     /** True if the script uses xk6-kafka (needs a k6 binary built with the extension). */
     val needsKafka: Boolean = false,
     /** True if the script uses xk6-sql (needs a k6 binary built with the extension and a driver). */

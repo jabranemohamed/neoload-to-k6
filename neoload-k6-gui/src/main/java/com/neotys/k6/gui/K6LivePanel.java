@@ -1,6 +1,8 @@
 package com.neotys.k6.gui;
 
 import com.neotys.k6.converter.LiveConverter;
+import com.neotys.k6.generator.ConversionIssue;
+import com.neotys.k6.generator.IssueLevel;
 import com.neotys.k6.generator.SourceNode;
 
 import javax.swing.*;
@@ -30,6 +32,8 @@ class K6LivePanel extends JPanel {
     static final Color SQL_BLUE = new Color(30, 110, 200);
     /** Credentials to provide at run time (never copied from NeoLoad). */
     static final Color CREDENTIALS_AMBER = new Color(214, 140, 0);
+    /** Conversion errors: variable not extracted / not resolved. */
+    static final Color ERROR_RED = new Color(198, 40, 40);
 
     /**
      * Which User Paths a panel shows: every path ("K6"), only the ones publishing to Kafka
@@ -93,7 +97,10 @@ class K6LivePanel extends JPanel {
     private final DefaultTreeModel treeModel = new DefaultTreeModel(rootNode);
     private final JTree tree = new JTree(treeModel);
     private final JsCodeView code = new JsCodeView();
-    private final JTextArea warningsArea = new JTextArea();
+    private final JTextPane warningsArea = new JTextPane();
+    private final NodeRenderer renderer = new NodeRenderer();
+    /** Errors of the current script, keyed by source-map kind + "\u0000" + element name. */
+    private final Map<String, List<ConversionIssue>> errorsByNode = new HashMap<>();
     private JScrollPane treeScroll;
     private final JSplitPane codeSplit;
     private final javax.swing.Timer watchTimer;
@@ -186,7 +193,7 @@ class K6LivePanel extends JPanel {
         // --- tree
         tree.setRootVisible(false);
         tree.setShowsRootHandles(true);
-        tree.setCellRenderer(new NodeRenderer());
+        tree.setCellRenderer(renderer);
         tree.setRowHeight(0);
         tree.getSelectionModel().setSelectionMode(TreeSelectionModel.SINGLE_TREE_SELECTION);
         tree.addTreeSelectionListener(e -> {
@@ -206,9 +213,7 @@ class K6LivePanel extends JPanel {
         warningsArea.setFont(JsCodeView.monoFont().deriveFont(11f));
         warningsArea.setForeground(new Color(120, 70, 0));
         warningsArea.setBackground(new Color(255, 250, 240));
-        warningsArea.setLineWrap(true);
-        warningsArea.setWrapStyleWord(true);
-        JScrollPane warnScroll = new JScrollPane(warningsArea);
+        JScrollPane warnScroll = new JScrollPane(warningsArea); // the pane tracks the viewport width → lines wrap
         warnScroll.setBorder(BorderFactory.createEmptyBorder());
         codeSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, titled("Script K6", code), titled("Avertissements de conversion", warnScroll));
         codeSplit.setResizeWeight(0.85);
@@ -345,10 +350,14 @@ class K6LivePanel extends JPanel {
                 SwingUtilities.invokeLater(() -> {
                     if (gen != generation) return;
                     current = script;
+                    indexOccurrences(script.getNodes());
+                    indexIssues(script.getIssues());
                     code.setDocument(doc);
-                    code.setRegions(regionsOf(script.getNodes()));
+                    List<JsCodeView.Region> regions = regionsOf(script.getNodes());
+                    regions.addAll(errorRegions(script.getNodes()));
+                    code.setRegions(regions);
                     rebuildTree(script.getNodes());
-                    showWarnings(lp.getWarnings(), script.getWarnings());
+                    showWarnings(lp.getWarnings(), script.getWarnings(), script.getIssues());
                     working = false;
                     int lines = code.lineCount();
                     int requests = countKind(script.getNodes(), "request");
@@ -358,9 +367,11 @@ class K6LivePanel extends JPanel {
                     if (requests > 0 || flavor.protocol == null) counts.append(requests).append(" requêtes");
                     if (kafka > 0) counts.append(counts.length() > 0 ? ", " : "").append(kafka).append(" messages Kafka");
                     if (sqlStatements > 0) counts.append(counts.length() > 0 ? ", " : "").append(sqlStatements).append(" requêtes SQL");
+                    int errors = countErrors(script.getIssues());
                     setStatus(script.getFileName() + " — " + lines + " lignes, " + counts
                             + (script.getWarnings().isEmpty() ? "" : ", " + script.getWarnings().size() + " avertissement(s)")
-                            + "  ·  Cliquez un élément pour surligner son code K6 ; enregistrez le projet (⌘S) pour actualiser.", false);
+                            + (errors == 0 ? "" : ", " + errors + " ERREUR(S) : variable(s) non extraite(s) ou non résolue(s) — voir les éléments en rouge")
+                            + "  ·  Cliquez un élément pour surligner son code K6 ; enregistrez le projet (⌘S) pour actualiser.", errors > 0);
                     updateBuildCommand(script);
                     applyPendingSelection();
                     if (pendingSelection.isEmpty() && flavor.protocol != null) selectFirstOfFlavor(script);
@@ -464,25 +475,117 @@ class K6LivePanel extends JPanel {
 
     private void showEmpty(List<String> projectWarnings) {
         current = null;
+        indexOccurrences(Collections.emptyList());
+        indexIssues(Collections.emptyList());
         code.setDocument(JsCodeView.buildDocument(""));
         rebuildTree(Collections.emptyList());
-        showWarnings(projectWarnings, Collections.emptyList());
+        showWarnings(projectWarnings, Collections.emptyList(), Collections.emptyList());
     }
 
-    private void showWarnings(List<String> projectWarnings, List<String> scriptWarnings) {
-        StringBuilder sb = new StringBuilder();
-        for (String w : scriptWarnings) sb.append("• ").append(w).append('\n');
-        if (!projectWarnings.isEmpty()) {
-            if (sb.length() > 0) sb.append('\n');
-            sb.append("Projet :\n");
-            int shown = 0;
-            for (String w : projectWarnings) {
-                if (shown++ >= 30) { sb.append("… (").append(projectWarnings.size() - 30).append(" autres)\n"); break; }
-                sb.append("• ").append(w).append('\n');
-            }
+    // =====================================================================
+    // Conversion errors (red remarks): variables not extracted / not resolved
+    // =====================================================================
+
+    static String nodeKey(String kind, String name) { return kind + "\u0000" + name; }
+    static String nodeKey(String kind, String name, int occurrence) { return kind + "\u0000" + name + "\u0000" + occurrence; }
+
+    /** Source-map nodes in User Path order with their occurrence index among same kind+name nodes. */
+    private static void occurrences(List<SourceNode> nodes, Map<String, Integer> counters, Map<SourceNode, Integer> out) {
+        for (SourceNode n : nodes) {
+            int occ = counters.merge(nodeKey(n.getKind(), n.getName()), 1, Integer::sum) - 1;
+            out.put(n, occ);
+            occurrences(n.getChildren(), counters, out);
         }
-        if (sb.length() == 0) sb.append("Aucun avertissement. Enregistrez le projet dans NeoLoad (⌘S) pour actualiser l'aperçu.");
-        warningsArea.setText(sb.toString());
+    }
+
+    /** node → its occurrence index, for the current script. */
+    private Map<SourceNode, Integer> nodeOccurrence = new IdentityHashMap<>();
+
+    private static int countErrors(List<ConversionIssue> issues) {
+        int n = 0;
+        for (ConversionIssue i : issues) if (i.getLevel() == IssueLevel.ERROR) n++;
+        return n;
+    }
+
+    private void indexIssues(List<ConversionIssue> issues) {
+        errorsByNode.clear();
+        for (ConversionIssue i : issues) {
+            if (i.getLevel() != IssueLevel.ERROR || i.getStepKind() == null || i.getStepName() == null) continue;
+            errorsByNode.computeIfAbsent(nodeKey(i.getStepKind(), i.getStepName(), i.getOccurrence()), k -> new ArrayList<>()).add(i);
+        }
+        renderer.setErrors(errorsByNode);
+    }
+
+    private void indexOccurrences(List<SourceNode> nodes) {
+        nodeOccurrence = new IdentityHashMap<>();
+        occurrences(nodes, new HashMap<>(), nodeOccurrence);
+        renderer.setOccurrences(nodeOccurrence);
+    }
+
+    List<ConversionIssue> errorsOf(SourceNode n) {
+        Integer occ = nodeOccurrence.get(n);
+        return errorsByNode.get(nodeKey(n.getKind(), n.getName(), occ == null ? 0 : occ));
+    }
+
+    /** Red band on the code of every element that has an error (the message is the tooltip). */
+    private List<JsCodeView.Region> errorRegions(List<SourceNode> nodes) {
+        List<JsCodeView.Region> out = new ArrayList<>();
+        Deque<SourceNode> queue = new ArrayDeque<>(nodes);
+        while (!queue.isEmpty()) {
+            SourceNode n = queue.poll();
+            List<ConversionIssue> errs = errorsOf(n);
+            if (errs != null) {
+                StringBuilder tip = new StringBuilder("<html><b>Erreur de conversion</b>");
+                for (ConversionIssue e : errs) tip.append("<br>• ").append(esc(e.getMessage()));
+                out.add(new JsCodeView.Region(n.getStartLine(), n.getEndLine(),
+                        new Color(ERROR_RED.getRed(), ERROR_RED.getGreen(), ERROR_RED.getBlue(), 34), ERROR_RED, false, tip + "</html>"));
+            }
+            queue.addAll(n.getChildren());
+        }
+        return out;
+    }
+
+    private static String esc(String s) {
+        return s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
+    }
+
+    private void showWarnings(List<String> projectWarnings, List<String> scriptWarnings, List<ConversionIssue> issues) {
+        javax.swing.text.StyledDocument doc = new javax.swing.text.DefaultStyledDocument();
+        javax.swing.text.SimpleAttributeSet normal = new javax.swing.text.SimpleAttributeSet();
+        javax.swing.text.StyleConstants.setForeground(normal, new Color(120, 70, 0));
+        javax.swing.text.SimpleAttributeSet error = new javax.swing.text.SimpleAttributeSet();
+        javax.swing.text.StyleConstants.setForeground(error, ERROR_RED);
+        javax.swing.text.StyleConstants.setBold(error, true);
+        javax.swing.text.SimpleAttributeSet title = new javax.swing.text.SimpleAttributeSet();
+        javax.swing.text.StyleConstants.setForeground(title, new Color(90, 90, 90));
+        javax.swing.text.StyleConstants.setBold(title, true);
+        try {
+            List<ConversionIssue> errors = new ArrayList<>();
+            for (ConversionIssue i : issues) if (i.getLevel() == IssueLevel.ERROR) errors.add(i);
+            if (!errors.isEmpty()) {
+                doc.insertString(doc.getLength(), "ERREURS (" + errors.size() + ") — variables non extraites ou non résolues : le script généré ne peut pas reproduire NeoLoad à cet endroit\n", error);
+                for (ConversionIssue i : errors) {
+                    doc.insertString(doc.getLength(), "✖ " + (i.getStepName() != null ? "[" + i.getStepName() + "] " : "") + i.getMessage() + "\n", error);
+                }
+                doc.insertString(doc.getLength(), "\n", normal);
+            }
+            if (!scriptWarnings.isEmpty()) {
+                if (!errors.isEmpty()) doc.insertString(doc.getLength(), "Avertissements :\n", title);
+                for (String w : scriptWarnings) doc.insertString(doc.getLength(), "• " + w + "\n", normal);
+            }
+            if (!projectWarnings.isEmpty()) {
+                if (doc.getLength() > 0) doc.insertString(doc.getLength(), "\n", normal);
+                doc.insertString(doc.getLength(), "Projet :\n", title);
+                int shown = 0;
+                for (String w : projectWarnings) {
+                    if (shown++ >= 30) { doc.insertString(doc.getLength(), "… (" + (projectWarnings.size() - 30) + " autres)\n", normal); break; }
+                    doc.insertString(doc.getLength(), "• " + w + "\n", normal);
+                }
+            }
+            if (doc.getLength() == 0) doc.insertString(0, "Aucun avertissement. Enregistrez le projet dans NeoLoad (⌘S) pour actualiser l'aperçu.", normal);
+        } catch (javax.swing.text.BadLocationException ignored) {
+        }
+        warningsArea.setDocument(doc);
         warningsArea.setCaretPosition(0);
     }
 
@@ -724,6 +827,11 @@ class K6LivePanel extends JPanel {
 
     static final class NodeRenderer extends DefaultTreeCellRenderer {
         private final Map<String, Icon> icons = new HashMap<>();
+        private Map<String, List<ConversionIssue>> errors = Collections.emptyMap();
+        private Map<SourceNode, Integer> occurrences = Collections.emptyMap();
+
+        void setErrors(Map<String, List<ConversionIssue>> errors) { this.errors = errors; }
+        void setOccurrences(Map<SourceNode, Integer> occurrences) { this.occurrences = occurrences; }
 
         @Override
         public Component getTreeCellRendererComponent(JTree tree, Object value, boolean sel, boolean expanded,
@@ -740,6 +848,21 @@ class K6LivePanel extends JPanel {
                 }
                 String lines = n.getStartLine() == n.getEndLine()
                         ? "l. " + n.getStartLine() : "l. " + n.getStartLine() + "–" + n.getEndLine();
+                Integer occ = occurrences.get(n);
+                List<ConversionIssue> errs = errors.get(nodeKey(n.getKind(), n.getName(), occ == null ? 0 : occ));
+                if (errs != null) {
+                    // red remark: a variable used/extracted here is not converted
+                    StringBuilder vars = new StringBuilder();
+                    for (ConversionIssue e : errs) if (e.getVariable() != null) vars.append(vars.length() > 0 ? ", " : "").append("${").append(e.getVariable()).append("}");
+                    setText("<html><font color='#c62828'><b>" + esc(n.getName()) + "</b> ✖ "
+                            + (vars.length() > 0 ? esc(vars.toString()) + " non résolue" + (errs.size() > 1 ? "s" : "") : "erreur de conversion") + "</font>"
+                            + " <font color='#b0b0b0' size='-2'>" + lines + "</font></html>");
+                    StringBuilder tip = new StringBuilder("<html><b>Erreur de conversion</b>");
+                    for (ConversionIssue e : errs) tip.append("<br>• ").append(esc(e.getMessage()));
+                    setToolTipText(tip + "</html>");
+                    setIcon(icons.computeIfAbsent("error", k -> NodeIcons.error()));
+                    return this;
+                }
                 setText("<html>" + esc(n.getName())
                         + (detail != null && !detail.isEmpty() && !detail.equals(n.getName())
                             ? " <font color='#8a8a8a'>" + esc(detail) + "</font>" : "")
@@ -763,6 +886,21 @@ class K6LivePanel extends JPanel {
 
     /** Small programmatic icons, one per NeoLoad element kind. */
     static final class NodeIcons {
+        /** Red circle with a white cross: element with a conversion error. */
+        static Icon error() {
+            BufferedImage img = new BufferedImage(18, 16, BufferedImage.TYPE_INT_ARGB);
+            Graphics2D g = img.createGraphics();
+            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+            g.setColor(ERROR_RED);
+            g.fillOval(2, 1, 14, 14);
+            g.setColor(Color.WHITE);
+            g.setStroke(new BasicStroke(2f));
+            g.drawLine(6, 5, 12, 11);
+            g.drawLine(12, 5, 6, 11);
+            g.dispose();
+            return new ImageIcon(img);
+        }
+
         static String method(SourceNode n) {
             String d = n.getDetail();
             if (d == null) return "GET";

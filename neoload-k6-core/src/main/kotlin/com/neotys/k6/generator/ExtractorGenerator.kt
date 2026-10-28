@@ -23,6 +23,7 @@ object ExtractorGenerator {
         extractors: List<Extractor>,
         builder: K6ScriptBuilder,
         context: GeneratorContext,
+        requestName: String? = null,
     ) {
         if (extractors.isEmpty()) return
         builder.emptyLine()
@@ -34,14 +35,17 @@ object ExtractorGenerator {
 
             when (ext.strategy) {
                 ExtractionStrategy.JSONPATH -> generateJsonPath(ext, varName, responseVar, defaultExpr, builder)
-                ExtractionStrategy.REGEXP -> generateRegexp(ext, varName, responseVar, defaultExpr, builder, context)
+                ExtractionStrategy.REGEXP -> generateRegexp(ext, varName, responseVar, defaultExpr, builder, context, requestName)
                 ExtractionStrategy.XPATH -> generateXPath(ext, varName, responseVar, defaultExpr, builder, context)
                 ExtractionStrategy.HEADER -> generateHeader(ext, varName, responseVar, defaultExpr, builder)
                 ExtractionStrategy.COOKIE -> generateCookie(ext, varName, responseVar, defaultExpr, builder, context)
                 ExtractionStrategy.UNKNOWN -> {
-                    builder.comment("WARNING: Unknown extraction strategy for '${ext.name}'")
+                    builder.comment("ERROR: extractor '${ext.name}' not converted (no regexp, JSONPath, XPath or header) — default value")
                     builder.line("ctx.$varName = $defaultExpr;")
                     context.warnings.add("Extractor '${ext.name}': unknown strategy, using default value")
+                    context.issues.add(ConversionIssue(IssueLevel.ERROR,
+                        "Variable '${ext.name}' non extraite : l'extracteur n'a ni expression régulière, ni JSONPath, ni XPath (valeur par défaut utilisée)",
+                        "request", requestName, ext.name))
                 }
             }
 
@@ -87,6 +91,7 @@ object ExtractorGenerator {
         defaultExpr: String,
         builder: K6ScriptBuilder,
         context: GeneratorContext,
+        requestName: String? = null,
     ) {
         val pattern = ext.regexp!!
         builder.comment("Regex extraction: $pattern")
@@ -102,14 +107,21 @@ object ExtractorGenerator {
                 builder.line("let ${tmp}Matches = String($responseVar.body || '').matchAll(/${escapeJsRegex(pattern)}/g);")
                 builder.line("let ${tmp}All = [...${tmp}Matches];")
                 builder.line("ctx.$varName = ${tmp}All.length >= ${ext.matchNumber} ? (${tmp}All[${ext.matchNumber - 1}][1] || ${tmp}All[${ext.matchNumber - 1}][0]) : $defaultExpr;")
+            } else if (ext.matchNumber == 0) {
+                // NeoLoad occurrence 0 = a random occurrence
+                builder.line("let ${tmp}All = [...String($responseVar.body || '').matchAll(/${escapeJsRegex(pattern)}/g)];")
+                builder.line("let ${tmp}Pick = ${tmp}All.length ? ${tmp}All[Math.floor(Math.random() * ${tmp}All.length)] : null; // random occurrence (NeoLoad)")
+                builder.line("ctx.$varName = ${tmp}Pick ? (${tmp}Pick[1] || ${tmp}Pick[0]) : $defaultExpr;")
             } else {
                 builder.line("let ${tmp}Match = String($responseVar.body || '').match(/${escapeJsRegex(pattern)}/);")
                 builder.line("ctx.$varName = ${tmp}Match ? (${tmp}Match[1] || ${tmp}Match[0]) : $defaultExpr;")
             }
         } catch (e: Exception) {
             context.warnings.add("Extractor '${ext.name}': invalid regex pattern '$pattern'")
-            builder.comment("WARNING: Invalid regex pattern, using default")
+            builder.comment("ERROR: invalid regex pattern, using default")
             builder.line("ctx.$varName = $defaultExpr;")
+            context.issues.add(ConversionIssue(IssueLevel.ERROR,
+                "Variable '${ext.name}' non extraite : expression régulière invalide « $pattern »", "request", requestName, ext.name))
         }
     }
 

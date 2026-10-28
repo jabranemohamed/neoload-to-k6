@@ -152,6 +152,21 @@ Le mapping élément → lignes vient de marqueurs `// @nl:begin:<kind>:<name>` 
 `K6Generator` quand `sourceMap = true`, puis extraits et supprimés par `SourceMapExtractor` (voir
 `generator/SourceMap.kt`). Les scripts exportés en fichiers ne contiennent jamais ces marqueurs.
 
+#### Remarques en rouge : variables non extraites / non résolues
+
+Le générateur audite les variables de chaque parcours. Une référence `${x}` qu'aucune variable du projet,
+aucun extracteur et aucun script JS (`setValue`) ne définit, ou un extracteur sans expression exploitable,
+produit une **erreur** (`ConversionIssue` de niveau `ERROR`, attachée à l'élément NeoLoad). Dans l'onglet :
+l'élément est en **rouge** dans l'arbre avec un ✖ et le nom de la variable, ses lignes de code ont une bande
+rouge (infobulle = message), la zone d'avertissements commence par « ERREURS (N) », la barre d'état passe en
+rouge. Le message indique les autres parcours qui extraient bien cette variable (extracteur oublié ici ?).
+Le script reste exécutable : la référence devient `__ENV.X || 'x'`. En CLI, le rapport commence par la section
+« Errors: variables not extracted / not resolved » avec le parcours et l'élément.
+
+Les appels `context.variableManager.getValue("x")` des scripts JS deviennent des références `${x}` résolues
+comme partout (valeur extraite, variable, colonne de fichier) ; `setValue("x", …)` rend `${x}` disponible pour la
+suite du parcours. L'occurrence 0 d'un extracteur NeoLoad = occurrence aléatoire.
+
 #### Onglets « K6 Kafka » et « K6 SQL »
 
 Deux onglets supplémentaires suivent « K6 » et reposent sur le même panneau (`K6LivePanel.Flavor`) :
@@ -521,6 +536,7 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **Protocoles non-HTTP** | SAP, Citrix → signalés comme non convertibles |
 | **Kafka** | Converti en code xk6-kafka v2.1.0 — nécessite un binaire k6 buildé avec `CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0` (le k6 standard ne connaît pas `k6/x/kafka`, et le provisioning automatique ne couvre pas cette extension communautaire). Truststore JKS à exporter en PEM. Seule l'action d'envoi (`KafkaSendAction`) est convertie |
 | **SQL** | `autoCommit=false` / `batchSize` NeoLoad sans équivalent (xk6-sql est en auto-commit) ; plusieurs ordres dans un même `sqlStatement` peuvent être refusés par certains drivers ; Oracle et DB2 sans driver xk6-sql officiel |
+| **Variables non résolues** | Signalées en rouge mais non corrigées : vérifier dans NeoLoad l'extracteur manquant (souvent présent dans un autre parcours) ou l'élément désactivé |
 | **Gros projets** | Vérifié sur un projet réel de 51 parcours / 1 900 requêtes / 15 actions Kafka (conversion CLI en 2 s, onglets K6 en moins d'une seconde par parcours). Les gros CSV (plusieurs centaines de Mo) sont copiés tels quels dans `data/` et chargés par `open()` : prévoir la mémoire côté k6 |
 | **Résultats .db** | Format binaire propriétaire NeoLoad, non lisible directement → on utilise les rapports HTML |
 | **Onglet K6** | Lit le projet sur disque : les modifications non enregistrées dans NeoLoad ne sont pas visibles tant que le projet n'est pas sauvegardé (⌘S) |

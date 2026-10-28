@@ -840,8 +840,10 @@ class NeoLoadXmlParser {
 
         // Auto-convert NeoLoad JS patterns to K6 equivalents
         val convertedScript = convertNeoLoadJsToK6(script, name)
+        val defined = Regex("""context\.variableManager\.setValue\(\s*"([^"]+)"""").findAll(script)
+            .map { it.groupValues[1] }.distinct().toList()
 
-        return JavaScriptStep(name = name.ifEmpty { null }, script = convertedScript)
+        return JavaScriptStep(name = name.ifEmpty { null }, script = convertedScript, definedVariables = defined)
     }
 
     /**
@@ -858,16 +860,11 @@ class NeoLoadXmlParser {
         if (script.isBlank()) return script
 
         var converted = script
-            // getValue → ctx access
-            .replace(Regex("""context\.variableManager\.getValue\("([^"]+)"\)""")) { match ->
-                val varName = match.groupValues[1]
-                // Handle file variable column refs: "FILE.column" → data access
-                if (varName.contains(".")) {
-                    val parts = varName.split(".", limit = 2)
-                    "ctx['${parts[0]}.${parts[1]}']"
-                } else {
-                    "ctx.${com.neotys.k6.transform.SanitizeName.toJsIdentifier(varName)}"
-                }
+            // getValue → NeoLoad reference `${name}` (a template literal): the generator resolves it like
+            // any other reference (extracted value, declared variable, file column, JS-defined variable)
+            // and NeoLoad's getValue returns a string anyway
+            .replace(Regex("""context\.variableManager\.getValue\(\s*"([^"]+)"\s*\)""")) { match ->
+                "`\${${match.groupValues[1]}}`"
             }
             // setValue → ctx assignment
             .replace(Regex("""context\.variableManager\.setValue\("([^"]+)",\s*(.+?)\);""")) { match ->

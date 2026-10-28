@@ -34,8 +34,15 @@ data class IfStep(val ifThenElse: IfThenElse) : Step
 /** A switch/case branch. */
 data class SwitchStep(val switch: SwitchBlock) : Step
 
-/** An inline JavaScript step. */
-data class JavaScriptStep(val name: String? = null, val script: String) : Step
+/**
+ * An inline JavaScript step. [definedVariables] are the NeoLoad variables the script sets
+ * (`context.variableManager.setValue("x", …)`): they live in `ctx` like extracted values.
+ */
+data class JavaScriptStep(
+    val name: String? = null,
+    val script: String,
+    val definedVariables: List<String> = emptyList(),
+) : Step
 
 /**
  * A Kafka message publication (NeoLoad KafkaSendAction) — generated as xk6-kafka v2 code.

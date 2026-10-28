@@ -35,6 +35,12 @@ data class GeneratorContext(
     val variableInliner: com.neotys.k6.transform.VariableInliner,
     val serverResolver: com.neotys.k6.transform.ServerResolver,
     val warnings: MutableList<String> = mutableListOf(),
+    /** Problems attached to NeoLoad elements (unresolved variables, extractors not converted...) */
+    val issues: MutableList<ConversionIssue> = mutableListOf(),
+    /** How many entries of VariableInliner.unresolved were already attributed to an element */
+    var unresolvedReported: Int = 0,
+    /** Variable name → User Paths of the project that extract/define it (hint for unresolved references) */
+    val definedElsewhere: Map<String, List<String>> = emptyMap(),
     val requestCounter: RequestCounter = RequestCounter(),
     /** Maps server UID → BASE_URL constant name (e.g., "h2-portailfournisseur.grdf.net" → "BASE_URL_H2_...") */
     val serverConstantMap: MutableMap<String, String> = mutableMapOf(),

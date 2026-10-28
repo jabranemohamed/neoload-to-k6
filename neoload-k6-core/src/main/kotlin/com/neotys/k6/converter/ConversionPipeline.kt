@@ -182,6 +182,15 @@ class ConversionPipeline {
             // Detect correlations
             allCorrelations.addAll(correlationDetector.detect(userPath))
 
+            // Element-level errors (unresolved variables, extractors not converted)
+            for (issue in script.issues) {
+                allWarnings.add(ConversionWarning(
+                    level = if (issue.level == com.neotys.k6.generator.IssueLevel.ERROR) WarningLevel.ERROR else WarningLevel.WARNING,
+                    category = "Variables",
+                    message = issue.message,
+                    source = "UserPath[${userPath.name}]" + (issue.stepName?.let { " > ${issue.stepKind}[$it]" } ?: ""),
+                ))
+            }
             // Collect generator warnings
             for (warning in script.warnings) {
                 allWarnings.add(ConversionWarning(

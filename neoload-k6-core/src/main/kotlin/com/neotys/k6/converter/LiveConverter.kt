@@ -54,6 +54,8 @@ class LiveConverter {
         val protocols: Set<Protocol> = emptySet(),
         /** xk6-sql driver ids used by the script (postgres, mysql...). */
         val sqlDrivers: List<String> = emptyList(),
+        /** Element-level problems: unresolved variables, extractors not converted (shown in red). */
+        val issues: List<com.neotys.k6.generator.ConversionIssue> = emptyList(),
     )
 
     /** The k6 scenario file of one NeoLoad scenario (Runtime view) plus its source map. */
@@ -132,6 +134,7 @@ class LiveConverter {
             warnings = script.warnings,
             protocols = protocolsOf(userPath),
             sqlDrivers = script.sqlDrivers,
+            issues = script.issues,
         )
     }
 

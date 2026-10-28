@@ -81,7 +81,7 @@ object RequestGenerator {
 
         // Generate extractors
         if (hasExtractors && responseVar != null) {
-            ExtractorGenerator.generate(responseVar, request.extractors, builder, context)
+            ExtractorGenerator.generate(responseVar, request.extractors, builder, context, request.name ?: request.url)
         }
 
         // Generate assertions

@@ -20,6 +20,9 @@ class VariableInliner(
 
     private val variableMap: Map<String, Variable> = variables.associateBy { it.name }
 
+    /** References that matched nothing (in order of first use); the generator turns them into issues. */
+    val unresolved: MutableList<String> = mutableListOf()
+
     /**
      * Converts a string containing ${varName} references to K6 template literals.
      * Returns the converted string and whether it needs backtick quoting.
@@ -83,7 +86,8 @@ class VariableInliner(
                 if (sqlBase != null) {
                     return "\${ctx['${varName.replace("\\", "\\\\").replace("'", "\\'")}']}"
                 }
-                // Unknown variable — keep as environment variable fallback
+                // Unknown variable — keep as environment variable fallback and report it
+                unresolved.add(varName)
                 "\${__ENV.${varName.uppercase().replace(Regex("[^A-Z0-9]"), "_")} || '${varName}'}"
             }
         }
@@ -103,7 +107,8 @@ class VariableInliner(
 
     companion object {
         /**
-         * Collects all extractor names from a User Path's requests.
+         * Collects the names stored in `ctx`: extractors of the requests and variables set by
+         * JavaScript steps (`context.variableManager.setValue`).
          */
         fun collectExtractorNames(userPath: UserPath): Set<String> {
             val names = mutableSetOf<String>()
@@ -147,6 +152,7 @@ class VariableInliner(
             for (step in steps) {
                 when (step) {
                     is RequestStep -> step.request.extractors.forEach { names.add(it.name) }
+                    is JavaScriptStep -> names.addAll(step.definedVariables)
                     is TransactionStep -> collectFromSteps(step.transaction.steps, names)
                     is LoopStep -> collectFromSteps(step.loop.steps, names)
                     is WhileStep -> collectFromSteps(step.whileLoop.steps, names)

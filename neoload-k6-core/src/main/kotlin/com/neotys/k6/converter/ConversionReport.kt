@@ -76,10 +76,20 @@ data class ConversionReport(
         sb.appendLine("Extractors: $totalExtractors")
         sb.appendLine("Assertions: $totalAssertions")
         sb.appendLine("Correlations detected: ${correlations.size}")
+        val errors = warnings.filter { it.level == WarningLevel.ERROR }
+        sb.appendLine("Errors (not converted): ${errors.size}")
         sb.appendLine()
-        if (warnings.isNotEmpty()) {
+        if (errors.isNotEmpty()) {
+            sb.appendLine("--- Errors: variables not extracted / not resolved ---")
+            for (err in errors) {
+                sb.appendLine("[ERROR] ${err.source ?: ""}: ${err.message}")
+            }
+            sb.appendLine()
+        }
+        val others = warnings.filter { it.level != WarningLevel.ERROR }
+        if (others.isNotEmpty()) {
             sb.appendLine("--- Warnings ---")
-            for (warn in warnings) {
+            for (warn in others) {
                 sb.appendLine("[${warn.level}] ${warn.category}: ${warn.message}")
             }
         }
