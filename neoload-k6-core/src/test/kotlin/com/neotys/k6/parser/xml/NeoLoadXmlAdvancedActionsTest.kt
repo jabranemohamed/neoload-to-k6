@@ -209,5 +209,21 @@ class NeoLoadXmlAdvancedActionsTest {
         val kinds = live.nodes.flatMap { n -> listOf(n) + n.children.flatMap { c -> listOf(c) + c.children } }.map { it.kind }
         assertThat(kinds).contains("sql-connection", "sql", "sql-disconnection")
         assertThat(live.content).doesNotContain("@nl:")
+
+        // Configuration blocks are mapped too (tinted regions in the GUI): connections + credentials
+        val sqlConfig = live.nodes.first { it.kind == "sql-config" }
+        val connection = sqlConfig.children.first { it.kind == "sql-connection-config" }
+        assertThat(connection.name).isEqualTo("Connexion mac")
+        val credentials = connection.children.first { it.kind == "sql-credentials" }
+        val credentialLines = live.content.lines().subList(credentials.startLine - 1, credentials.endLine)
+        assertThat(credentialLines).allMatch { it.contains("DB_MAC_USER") || it.contains("DB_MAC_PASSWORD") }
+        assertThat(sqlConfig.children.map { it.kind }).contains("sql-helpers")
+
+        val kafka = converter.convert(loaded, "Kafka Path")
+        val kafkaConfig = kafka.nodes.first { it.kind == "kafka-config" }
+        assertThat(kafkaConfig.children.map { it.kind }).containsExactly("kafka-brokers", "kafka-credentials", "kafka-tls", "kafka-registry", "kafka-producer")
+        val sasl = kafkaConfig.children.first { it.kind == "kafka-credentials" }
+        assertThat(kafka.content.lines()[sasl.startLine - 1]).contains("KAFKA_SASL_USERNAME")
+        assertThat(kafka.content.lines()[sasl.endLine - 1]).contains("const KAFKA_SASL =")
     }
 }

@@ -64,17 +64,20 @@ object KafkaGenerator {
         context.imports.needKafkaProducer()
 
         builder.emptyLine()
+        mark(builder, context, "kafka-config", "Configuration Kafka", "xk6-kafka v2.1.0")
         builder.comment("=== Kafka producers (xk6-kafka v2.1.0) ===")
         builder.comment("Requires: CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0")
 
         // One broker-list constant per unique bootstrap.servers value
         val uniqueBootstraps = kafkaSteps.map { it.bootstrapServers }.distinct()
         val brokerConstMap = mutableMapOf<String, String>()
+        mark(builder, context, "kafka-brokers", "Brokers", uniqueBootstraps.joinToString(" ; "))
         uniqueBootstraps.forEachIndexed { index, bootstrap ->
             val constName = if (uniqueBootstraps.size == 1) "KAFKA_BROKERS" else "KAFKA_BROKERS_${index + 1}"
             brokerConstMap[bootstrap] = constName
             builder.line("const $constName = (__ENV.$constName || '${escapeJs(bootstrap)}').split(',');")
         }
+        endMark(builder, context)
 
         // Security: SASL / TLS (shared by every producer of the script)
         val secured = kafkaSteps.firstOrNull { it.usesSasl || it.usesTls }
@@ -85,16 +88,19 @@ object KafkaGenerator {
                 saslConst = "KAFKA_SASL"
                 val algorithm = saslAlgorithm(secured.saslMechanism)
                 context.imports.needKafkaConstant(algorithm)
+                mark(builder, context, "kafka-credentials", "Identifiants SASL", "${secured.securityProtocol ?: "SASL"} / ${secured.saslMechanism ?: "PLAIN"} — KAFKA_SASL_USERNAME, KAFKA_SASL_PASSWORD")
                 builder.line("const KAFKA_SASL_USERNAME = __ENV.KAFKA_SASL_USERNAME || '${escapeJs(secured.saslUsername ?: "")}';")
                 builder.line("const KAFKA_SASL_PASSWORD = __ENV.KAFKA_SASL_PASSWORD || ''; // not copied from NeoLoad (sasl.jaas.config): set KAFKA_SASL_PASSWORD")
                 builder.line("const $saslConst = { username: KAFKA_SASL_USERNAME, password: KAFKA_SASL_PASSWORD, algorithm: $algorithm };")
                 if (secured.saslPassword != null) {
                     context.warnings.add("Kafka: SASL password not copied in the script — set KAFKA_SASL_PASSWORD at run time (mechanism ${secured.saslMechanism ?: "PLAIN"})")
                 }
+                endMark(builder, context)
             }
             if (secured.usesTls) {
                 tlsConst = "KAFKA_TLS"
                 context.imports.needKafkaConstant("TLS_1_2")
+                mark(builder, context, "kafka-tls", "TLS", secured.sslTruststoreLocation?.let { "truststore $it → KAFKA_CA_PEM" } ?: "KAFKA_CA_PEM, KAFKA_TLS_INSECURE")
                 if (secured.sslTruststoreLocation != null) {
                     builder.comment("NeoLoad truststore: ${secured.sslTruststoreLocation} (JKS). Export the CA to PEM for k6:")
                     builder.comment("  keytool -exportcert -rfc -keystore <truststore.jks> -alias <alias> -file kafka-ca.pem")
@@ -106,6 +112,7 @@ object KafkaGenerator {
                 builder.line("  minVersion: TLS_1_2,")
                 builder.line("  ...(KAFKA_CA_PEM ? { serverCaPem: KAFKA_CA_PEM } : {}),")
                 builder.line("};")
+                endMark(builder, context)
             }
         }
 
@@ -117,6 +124,7 @@ object KafkaGenerator {
                 registryConstMap[null] = "schemaRegistry"
                 builder.line("const schemaRegistry = new SchemaRegistry();")
             } else {
+                mark(builder, context, "kafka-registry", "Schema registry", url)
                 val constName = if (registryUrls.filterNotNull().size == 1) "schemaRegistry" else "schemaRegistry${index + 1}"
                 registryConstMap[url] = constName
                 val envName = if (constName == "schemaRegistry") "SCHEMA_REGISTRY_URL" else "SCHEMA_REGISTRY_URL_${index + 1}"
@@ -125,6 +133,7 @@ object KafkaGenerator {
                 if (tlsConst != null && url.startsWith("https", ignoreCase = true)) opts.add("tls: $tlsConst")
                 if (saslConst != null) opts.add("basicAuth: { username: KAFKA_SASL_USERNAME, password: KAFKA_SASL_PASSWORD }")
                 builder.line("const $constName = new SchemaRegistry({ ${opts.joinToString(", ")} });")
+                endMark(builder, context)
             }
         }
         if (registryConstMap.isEmpty()) builder.line("const schemaRegistry = new SchemaRegistry();")
@@ -144,6 +153,7 @@ object KafkaGenerator {
             context.kafkaProducerMap[producerKey] = producerName
             context.kafkaRegistryMap[producerKey] = registryConstMap[step.schemaRegistryUrl] ?: registryConstMap[null] ?: "schemaRegistry"
 
+            mark(builder, context, "kafka-producer", "Producteur ${step.topic}", step.bootstrapServers)
             builder.line("const $producerName = new Producer({")
             builder.line("  brokers: ${brokerConstMap[step.bootstrapServers]},")
             builder.line("  topic: '${escapeJs(step.topic)}',")
@@ -163,7 +173,17 @@ object KafkaGenerator {
             if (saslConst != null && (step.usesSasl || step.usesTls)) builder.line("  sasl: $saslConst,")
             if (tlsConst != null && step.usesTls) builder.line("  tls: $tlsConst,")
             builder.line("});")
+            endMark(builder, context)
         }
+        endMark(builder, context)
+    }
+
+    private fun mark(builder: K6ScriptBuilder, context: GeneratorContext, kind: String, name: String, detail: String? = null) {
+        if (context.sourceMap) builder.line(SourceMapMarkers.begin(kind, name, detail))
+    }
+
+    private fun endMark(builder: K6ScriptBuilder, context: GeneratorContext) {
+        if (context.sourceMap) builder.line(SourceMapMarkers.end())
     }
 
     /**

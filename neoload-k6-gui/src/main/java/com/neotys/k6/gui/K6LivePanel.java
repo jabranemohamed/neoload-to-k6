@@ -24,33 +24,44 @@ import java.util.List;
 class K6LivePanel extends JPanel {
 
     private static final Color ACCENT = new Color(255, 103, 29);
+    /** Kafka tab / Kafka configuration colour. */
+    static final Color KAFKA_GREEN = new Color(46, 150, 80);
+    /** SQL tab / SQL configuration colour. */
+    static final Color SQL_BLUE = new Color(30, 110, 200);
+    /** Credentials to provide at run time (never copied from NeoLoad). */
+    static final Color CREDENTIALS_AMBER = new Color(214, 140, 0);
 
     /**
      * Which User Paths a panel shows: every path ("K6"), only the ones publishing to Kafka
      * ("K6 Kafka", xk6-kafka) or only the ones running SQL statements ("K6 SQL", xk6-sql).
      */
     enum Flavor {
-        ALL("K6", "Aperçu K6", null, "Aperçu K6 du parcours utilisateur sélectionné", null),
+        ALL("K6", "Aperçu K6", null, "Aperçu K6 du parcours utilisateur sélectionné", null, ACCENT),
         KAFKA("K6 Kafka", "Aperçu K6 · Kafka", LiveConverter.Protocol.KAFKA,
                 "Parcours utilisateur publiant sur Kafka, convertis en xk6-kafka",
-                "CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0"),
+                "CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0", KAFKA_GREEN),
         SQL("K6 SQL", "Aperçu K6 · SQL", LiveConverter.Protocol.SQL,
                 "Parcours utilisateur exécutant du SQL (actions avancées SQL), convertis en xk6-sql",
-                "xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6-sql-driver-postgres@latest");
+                "xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6-sql-driver-postgres@latest", SQL_BLUE);
 
         final String tabTitle;
         final String title;
         final LiveConverter.Protocol protocol;
         final String tooltip;
         final String buildCommand;
+        /** Tab icon tint and selection-highlight colour. */
+        final Color accent;
 
-        Flavor(String tabTitle, String title, LiveConverter.Protocol protocol, String tooltip, String buildCommand) {
+        Flavor(String tabTitle, String title, LiveConverter.Protocol protocol, String tooltip, String buildCommand, Color accent) {
             this.tabTitle = tabTitle;
             this.title = title;
             this.protocol = protocol;
             this.tooltip = tooltip;
             this.buildCommand = buildCommand;
+            this.accent = accent;
         }
+
+        Icon icon() { return NeoLoadGuiInjector.loadK6Icon(accent); }
 
         String protocolLabel() {
             return protocol == null ? "" : protocol == LiveConverter.Protocol.KAFKA ? "Kafka" : "SQL";
@@ -83,6 +94,7 @@ class K6LivePanel extends JPanel {
     private final JTree tree = new JTree(treeModel);
     private final JsCodeView code = new JsCodeView();
     private final JTextArea warningsArea = new JTextArea();
+    private JScrollPane treeScroll;
     private final JSplitPane codeSplit;
     private final javax.swing.Timer watchTimer;
     private final JTextField buildField = new JTextField();
@@ -106,7 +118,8 @@ class K6LivePanel extends JPanel {
 
         JPanel left = new JPanel(new FlowLayout(FlowLayout.LEFT, 8, 0));
         left.setOpaque(false);
-        JLabel title = new JLabel(flavor.title, NeoLoadGuiInjector.loadK6Icon(), SwingConstants.LEFT);
+        JLabel title = new JLabel(flavor.title, flavor.icon(), SwingConstants.LEFT);
+        code.setAccent(flavor.accent);
         title.setFont(title.getFont().deriveFont(Font.BOLD, 13f));
         left.add(title);
         left.add(Box.createHorizontalStrut(10));
@@ -148,7 +161,7 @@ class K6LivePanel extends JPanel {
             band.setBorder(BorderFactory.createEmptyBorder(5, 2, 0, 2));
             buildLabel.setText("Binaire k6 requis (" + flavor.protocolLabel() + ") :");
             buildLabel.setFont(buildLabel.getFont().deriveFont(Font.BOLD, 11f));
-            buildLabel.setForeground(new Color(90, 90, 90));
+            buildLabel.setForeground(flavor.accent.darker());
             band.add(buildLabel, BorderLayout.WEST);
             buildField.setText(flavor.buildCommand);
             buildField.setEditable(false);
@@ -183,7 +196,7 @@ class K6LivePanel extends JPanel {
             else code.clearHighlight();
         });
         ToolTipManager.sharedInstance().registerComponent(tree);
-        JScrollPane treeScroll = new JScrollPane(tree);
+        treeScroll = new JScrollPane(tree);
         treeScroll.setBorder(BorderFactory.createEmptyBorder());
         JPanel treePanel = titled("Structure NeoLoad", treeScroll);
 
@@ -333,6 +346,7 @@ class K6LivePanel extends JPanel {
                     if (gen != generation) return;
                     current = script;
                     code.setDocument(doc);
+                    code.setRegions(regionsOf(script.getNodes()));
                     rebuildTree(script.getNodes());
                     showWarnings(lp.getWarnings(), script.getWarnings());
                     working = false;
@@ -360,6 +374,48 @@ class K6LivePanel extends JPanel {
                 });
             }
         }, "K6-Live-Convert").start();
+    }
+
+    // =====================================================================
+    // Configuration / credential regions (tinted bands in the code view)
+    // =====================================================================
+
+    static boolean isKafkaConfig(String kind) { return kind.startsWith("kafka-"); }
+    static boolean isSqlConfig(String kind) {
+        return kind.equals("sql-config") || kind.equals("sql-connection-config") || kind.equals("sql-credentials")
+                || kind.equals("sql-open") || kind.equals("sql-helpers");
+    }
+    static boolean isCredentials(String kind) { return kind.equals("kafka-credentials") || kind.equals("sql-credentials"); }
+
+    /**
+     * Kafka configuration blocks are tinted green, SQL ones blue; credential lines
+     * (SASL user/password, DB user/password) get a stronger amber band and a key glyph.
+     */
+    private static List<JsCodeView.Region> regionsOf(List<SourceNode> nodes) {
+        List<JsCodeView.Region> out = new ArrayList<>();
+        for (SourceNode n : nodes) {
+            String kind = n.getKind();
+            if (kind.equals("kafka-config") || kind.equals("sql-config")) {
+                Color c = kind.startsWith("kafka") ? KAFKA_GREEN : SQL_BLUE;
+                out.add(new JsCodeView.Region(n.getStartLine(), n.getEndLine(),
+                        new Color(c.getRed(), c.getGreen(), c.getBlue(), 26), c, false,
+                        n.getName() + " — " + (n.getDetail() == null ? "" : n.getDetail())));
+                collectCredentialRegions(n, out);
+            }
+        }
+        return out;
+    }
+
+    private static void collectCredentialRegions(SourceNode n, List<JsCodeView.Region> out) {
+        for (SourceNode c : n.getChildren()) {
+            if (isCredentials(c.getKind())) {
+                out.add(new JsCodeView.Region(c.getStartLine(), c.getEndLine(),
+                        new Color(CREDENTIALS_AMBER.getRed(), CREDENTIALS_AMBER.getGreen(), CREDENTIALS_AMBER.getBlue(), 60),
+                        CREDENTIALS_AMBER, true,
+                        "Identifiants : jamais copiés depuis NeoLoad, à fournir au lancement (" + (c.getDetail() == null ? "" : c.getDetail()) + ")"));
+            }
+            collectCredentialRegions(c, out);
+        }
     }
 
     /** User Paths listed in the combo: all of them, or only those using the flavor's protocol. */
@@ -513,6 +569,8 @@ class K6LivePanel extends JPanel {
         try {
             tree.setSelectionPath(path);
             tree.scrollPathToVisible(path);
+            // scrollPathToVisible also scrolls horizontally to show the whole (wide) label: keep the tree left-aligned
+            treeScroll.getHorizontalScrollBar().setValue(0);
         } finally {
             syncing = false;
         }
@@ -572,6 +630,12 @@ class K6LivePanel extends JPanel {
             if (pathCombo.getItemAt(i).equals(name)) return true;
         }
         return false;
+    }
+
+    /** Selects a node of this panel's own tree by its name path (debug channel: k6select A|B). */
+    void selectByNames(List<String> names) {
+        pendingSelection = new ArrayList<>(names);
+        applyPendingSelection();
     }
 
     private void applyPendingSelection() {
@@ -668,7 +732,8 @@ class K6LivePanel extends JPanel {
                         + (detail != null && !detail.isEmpty() && !detail.equals(n.getName())
                             ? " <font color='#8a8a8a'>" + esc(detail) + "</font>" : "")
                         + " <font color='#b0b0b0' size='-2'>" + lines + "</font></html>");
-                setToolTipText(n.getKind() + (detail != null ? " — " + detail : "") + " → K6 " + lines);
+                setToolTipText(n.getKind() + (detail != null ? " — " + detail : "") + " → K6 " + lines
+                        + (isCredentials(n.getKind()) ? " (à fournir au lancement, jamais copié depuis NeoLoad)" : ""));
                 setIcon(icons.computeIfAbsent(iconKey(n), k -> NodeIcons.create(n)));
             }
             return this;
@@ -708,9 +773,19 @@ class K6LivePanel extends JPanel {
                 case "switch": badge(g, new Color(121, 85, 72), "≡"); break;
                 case "javascript": badge(g, new Color(240, 180, 0), "JS"); break;
                 case "kafka": badge(g, new Color(35, 35, 35), "K"); break;
-                case "sql": badge(g, new Color(51, 103, 145), "SQL"); break;
+                case "sql": badge(g, SQL_BLUE, "SQL"); break;
                 case "sql-connection": plug(g, new Color(46, 150, 80)); break;
                 case "sql-disconnection": plug(g, new Color(200, 40, 40)); break;
+                case "kafka-config": gear(g, KAFKA_GREEN); break;
+                case "sql-config": gear(g, SQL_BLUE); break;
+                case "kafka-credentials": case "sql-credentials": key(g, CREDENTIALS_AMBER); break;
+                case "kafka-tls": lock(g, KAFKA_GREEN); break;
+                case "kafka-brokers": badge(g, KAFKA_GREEN, "B"); break;
+                case "kafka-registry": badge(g, KAFKA_GREEN, "R"); break;
+                case "kafka-producer": badge(g, KAFKA_GREEN, "P"); break;
+                case "sql-connection-config": plug(g, SQL_BLUE); break;
+                case "sql-open": badge(g, SQL_BLUE, "DSN"); break;
+                case "sql-helpers": badge(g, SQL_BLUE, "fx"); break;
                 default: badge(g, new Color(120, 120, 120), "•"); break;
             }
             g.dispose();
@@ -741,6 +816,42 @@ class K6LivePanel extends JPanel {
             g.setFont(new Font("SansSerif", Font.BOLD, text.length() > 2 ? 6 : text.length() > 1 ? 8 : 10));
             FontMetrics fm = g.getFontMetrics();
             g.drawString(text, 9 - fm.stringWidth(text) / 2, 8 + fm.getAscent() / 2 - 1);
+        }
+
+        /** Gear: configuration block. */
+        private static void gear(Graphics2D g, Color c) {
+            g.setColor(c);
+            g.setStroke(new BasicStroke(3f));
+            g.drawOval(4, 3, 10, 10);
+            g.setStroke(new BasicStroke(2f));
+            for (int i = 0; i < 8; i++) {
+                double a = i * Math.PI / 4;
+                int x1 = (int) Math.round(9 + 5 * Math.cos(a)), y1 = (int) Math.round(8 + 5 * Math.sin(a));
+                int x2 = (int) Math.round(9 + 7.5 * Math.cos(a)), y2 = (int) Math.round(8 + 7.5 * Math.sin(a));
+                g.drawLine(x1, y1, x2, y2);
+            }
+            g.setColor(Color.WHITE);
+            g.fillOval(7, 6, 4, 4);
+        }
+
+        /** Key: credentials. */
+        private static void key(Graphics2D g, Color c) {
+            g.setColor(c);
+            g.setStroke(new BasicStroke(2f));
+            g.drawOval(1, 4, 7, 7);
+            g.drawLine(8, 8, 17, 8);
+            g.drawLine(14, 8, 14, 12);
+            g.drawLine(17, 8, 17, 11);
+        }
+
+        /** Padlock: TLS. */
+        private static void lock(Graphics2D g, Color c) {
+            g.setColor(c);
+            g.setStroke(new BasicStroke(2f));
+            g.drawArc(5, 1, 8, 9, 0, 180);
+            g.fillRoundRect(3, 7, 12, 9, 3, 3);
+            g.setColor(Color.WHITE);
+            g.fillOval(8, 10, 3, 3);
         }
 
         /** Database cylinder with a coloured connector dot (SQL connection / disconnection). */

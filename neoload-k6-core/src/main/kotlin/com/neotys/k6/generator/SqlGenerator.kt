@@ -184,6 +184,7 @@ object SqlGenerator {
         context.imports.needCounter()
 
         builder.emptyLine()
+        mark(builder, context, "sql-config", "Connexions SQL", "xk6-sql")
         builder.comment("=== SQL connections (xk6-sql) ===")
         val drivers = linkedSetOf<Driver>()
         val connections = sqlSteps.connections.distinctBy { it.connectionName }
@@ -195,6 +196,7 @@ object SqlGenerator {
             val handle = handleName(conn.connectionName)
             context.sqlConnectionMap[conn.connectionName] = handle
 
+            mark(builder, context, "sql-connection-config", "Connexion ${conn.connectionName}", conn.connectionUrl)
             builder.comment("NeoLoad connection '${conn.connectionName}': ${conn.connectionUrl}")
             if (driver == null) {
                 context.warnings.add("SQL connection '${conn.connectionName}': no xk6-sql driver for JDBC subprotocol '${jdbc.subprotocol}' — DSN must be set via \$$prefix" + "_DSN")
@@ -202,6 +204,7 @@ object SqlGenerator {
             }
             val userExpr = "\${${prefix}_USER}"
             val passwordExpr = "\${encodeURIComponent(${prefix}_PASSWORD)}"
+            mark(builder, context, "sql-credentials", "Identifiants", "${prefix}_USER, ${prefix}_PASSWORD")
             builder.line("const ${prefix}_USER = __ENV.${prefix}_USER || '${escapeJs(conn.user ?: "")}';")
             if (conn.passwordEncrypted) {
                 builder.line("const ${prefix}_PASSWORD = __ENV.${prefix}_PASSWORD || ''; // encrypted in NeoLoad: set ${prefix}_PASSWORD")
@@ -212,7 +215,9 @@ object SqlGenerator {
             } else {
                 builder.line("const ${prefix}_PASSWORD = __ENV.${prefix}_PASSWORD || '';")
             }
+            endMark(builder, context)
             val dsn = buildDsnTemplate(conn, jdbc, userExpr, passwordExpr)
+            mark(builder, context, "sql-open", "Ouverture", "${prefix}_DSN → ${handle}")
             if (driver != null) {
                 builder.line("const ${prefix}_DSN = __ENV.${prefix}_DSN || `${escapeTemplate(dsn)}`;")
                 builder.line("const $handle = sql.open(${driver.jsIdentifier}, ${prefix}_DSN);")
@@ -223,6 +228,8 @@ object SqlGenerator {
             if (conn.autoCommit == false) {
                 builder.comment("NOTE: autoCommit=false in NeoLoad — xk6-sql runs statements in auto-commit mode; wrap in BEGIN/COMMIT if needed")
             }
+            endMark(builder, context)
+            endMark(builder, context)
         }
         // Statements that reference a connection never declared in this User Path
         for (stmt in sqlSteps.statements) {
@@ -237,6 +244,7 @@ object SqlGenerator {
         for (driver in drivers) context.imports.needSqlDriver(driver.id)
 
         builder.emptyLine()
+        mark(builder, context, "sql-helpers", "Métriques & helpers", "sql_duration, sql_errors, sqlExec(), sqlQuery(), sqlVariables()")
         builder.line("const sqlDuration = new Trend('sql_duration', true);")
         builder.line("const sqlErrors = new Counter('sql_errors');")
         builder.emptyLine()
@@ -285,6 +293,16 @@ object SqlGenerator {
                 line("return rows;")
             }
         }
+        endMark(builder, context)
+        endMark(builder, context)
+    }
+
+    private fun mark(builder: K6ScriptBuilder, context: GeneratorContext, kind: String, name: String, detail: String? = null) {
+        if (context.sourceMap) builder.line(SourceMapMarkers.begin(kind, name, detail))
+    }
+
+    private fun endMark(builder: K6ScriptBuilder, context: GeneratorContext) {
+        if (context.sourceMap) builder.line(SourceMapMarkers.end())
     }
 
     /** Code of a single SQL step, at its position in the User Path. */

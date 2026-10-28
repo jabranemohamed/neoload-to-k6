@@ -165,15 +165,24 @@ Le script affiché est le même que dans l'onglet K6 (un parcours mixte HTTP + K
 la première action Kafka / SQL est surlignée à l'ouverture, le bouton « Copier la commande » copie la commande xk6.
 Si aucun parcours du projet n'utilise le protocole, l'onglet l'indique dans sa barre d'état.
 
+Couleurs : l'icône de l'onglet et le surlignage de sélection sont **verts** pour Kafka et **bleus** pour SQL
+(`K6LivePanel.Flavor.accent`, icône K6 recolorée par `NeoLoadGuiInjector.loadK6Icon(Color)`). Les blocs de
+configuration du script sont des nœuds du source map (`kafka-config` → brokers, identifiants SASL, TLS,
+schema registry, producteurs ; `sql-config` → connexion, identifiants, DSN/ouverture, helpers) : ils sont
+affichés dans l'arbre et teintés en permanence dans le code (`JsCodeView.Region`), les lignes d'identifiants
+(`kafka-credentials`, `sql-credentials`) en ambre avec une clé dans la gouttière, car leur valeur n'est jamais
+copiée depuis NeoLoad et doit être fournie par `__ENV` au lancement.
+
 #### Canal de debug (sans piloter l'écran)
 
 Le plugin lit toutes les 2 s le fichier `~/.neotys/neoload-k6-cmd.request` (une commande par ligne, le
 fichier est supprimé après exécution) :
 
 ```
-tab                                   # sélectionne l'onglet K6
+tab | tab-kafka | tab-sql             # sélectionne l'onglet K6, K6 Kafka ou K6 SQL
 tab-userpaths                         # revient sur User Paths
 select Parcours|Actions|Tx|/api/x     # sélectionne un nœud de l'arbre NeoLoad (libellés séparés par |)
+k6select Configuration Kafka|TLS      # sélectionne un nœud de l'arbre du panneau K6 affiché
 capture                               # écrit ~/.neotys/neoload-k6-capture.png (rendu de la fenêtre)
 ```
 

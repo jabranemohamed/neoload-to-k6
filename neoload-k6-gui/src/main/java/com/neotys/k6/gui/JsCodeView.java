@@ -15,6 +15,8 @@ class JsCodeView extends JPanel {
 
     static final Color HL_FILL = new Color(255, 103, 29, 48);
     static final Color HL_EDGE = new Color(255, 103, 29);
+    private Color hlFill = HL_FILL;
+    private Color hlEdge = HL_EDGE;
     private static final Color GUTTER_BG = new Color(246, 246, 246);
     private static final Color GUTTER_FG = new Color(150, 150, 150);
 
@@ -24,6 +26,25 @@ class JsCodeView extends JPanel {
     private final LinePainter painter = new LinePainter();
     private int hlStart = 0, hlEnd = 0; // 1-based inclusive, 0 = none
     private Object highlightTag;
+    private final java.util.List<Region> regions = new java.util.ArrayList<>();
+    private final java.util.List<Object> regionTags = new java.util.ArrayList<>();
+
+    /**
+     * A persistent, lightly tinted line range (e.g. the Kafka or SQL configuration block of the
+     * script, or the credential lines inside it), painted under the selection highlight.
+     */
+    static final class Region {
+        final int startLine, endLine;
+        final Color fill, edge;
+        /** Credential lines: drawn with a key glyph in the gutter. */
+        final boolean credentials;
+        final String tooltip;
+
+        Region(int startLine, int endLine, Color fill, Color edge, boolean credentials, String tooltip) {
+            this.startLine = startLine; this.endLine = endLine; this.fill = fill; this.edge = edge;
+            this.credentials = credentials; this.tooltip = tooltip;
+        }
+    }
     private IntConsumer lineClickListener;
     private boolean internalChange;
 
@@ -74,6 +95,13 @@ class JsCodeView extends JPanel {
         scroll.setRowHeaderView(gutter);
         add(scroll, BorderLayout.CENTER);
 
+        textPane.addMouseMotionListener(new java.awt.event.MouseMotionAdapter() {
+            @Override public void mouseMoved(java.awt.event.MouseEvent e) {
+                int off = textPane.viewToModel2D(e.getPoint());
+                Region r = off >= 0 ? regionAt(lineOfOffset(off)) : null;
+                textPane.setToolTipText(r == null ? null : r.tooltip);
+            }
+        });
         textPane.addMouseListener(new java.awt.event.MouseAdapter() {
             @Override public void mouseClicked(java.awt.event.MouseEvent e) {
                 if (lineClickListener == null || internalChange) return;
@@ -89,6 +117,42 @@ class JsCodeView extends JPanel {
             if (f.getFamily().equalsIgnoreCase(name)) return f;
         }
         return new Font(Font.MONOSPACED, Font.PLAIN, 12);
+    }
+
+    /** Colour of the selection highlight (orange for K6, green for Kafka, blue for SQL). */
+    void setAccent(Color accent) {
+        hlEdge = accent;
+        hlFill = new Color(accent.getRed(), accent.getGreen(), accent.getBlue(), 48);
+    }
+
+    /** Replaces the persistent tinted regions (configuration / credential blocks). */
+    void setRegions(java.util.List<Region> newRegions) {
+        for (Object tag : regionTags) textPane.getHighlighter().removeHighlight(tag);
+        regionTags.clear();
+        regions.clear();
+        regions.addAll(newRegions);
+        Element root = textPane.getDocument().getDefaultRootElement();
+        int count = root.getElementCount();
+        for (Region r : regions) {
+            if (r.startLine < 1 || r.startLine > count) continue;
+            int end = Math.min(Math.max(r.endLine, r.startLine), count);
+            int p0 = root.getElement(r.startLine - 1).getStartOffset();
+            int p1 = root.getElement(end - 1).getEndOffset() - 1;
+            try {
+                regionTags.add(textPane.getHighlighter().addHighlight(p0, Math.max(p0, p1), new RegionPainter(r)));
+            } catch (BadLocationException ignored) {
+            }
+        }
+        // keep the selection on top of the regions
+        if (hlStart > 0) highlightLines(hlStart, hlEnd);
+        gutter.repaint();
+        textPane.repaint();
+    }
+
+    private Region regionAt(int line) {
+        Region best = null;
+        for (Region r : regions) if (line >= r.startLine && line <= r.endLine) best = r; // last = innermost
+        return best;
     }
 
     /** Called with the 1-based line number when the user clicks in the code. */
@@ -121,6 +185,9 @@ class JsCodeView extends JPanel {
         internalChange = true;
         try {
             clearHighlight();
+            for (Object tag : regionTags) textPane.getHighlighter().removeHighlight(tag);
+            regionTags.clear();
+            regions.clear();
             textPane.setDocument(doc);
             textPane.setCaretPosition(0);
             gutter.revalidate();
@@ -161,6 +228,7 @@ class JsCodeView extends JPanel {
         int p1 = root.getElement(endLine - 1).getEndOffset() - 1;
         try {
             highlightTag = textPane.getHighlighter().addHighlight(p0, Math.max(p0, p1), painter);
+            ToolTipManager.sharedInstance().registerComponent(textPane);
             Rectangle r0 = textPane.modelToView2D(p0).getBounds();
             Rectangle r1 = textPane.modelToView2D(Math.max(p0, p1)).getBounds();
             int viewportH = scroll.getViewport().getExtentSize().height;
@@ -181,7 +249,7 @@ class JsCodeView extends JPanel {
     }
 
     /** Full-width line highlight painted behind the text. */
-    private static final class LinePainter implements Highlighter.HighlightPainter {
+    private final class LinePainter implements Highlighter.HighlightPainter {
         @Override
         public void paint(Graphics g, int p0, int p1, Shape bounds, JTextComponent c) {
             try {
@@ -189,10 +257,37 @@ class JsCodeView extends JPanel {
                 Rectangle r1 = c.modelToView2D(p1).getBounds();
                 int y = r0.y;
                 int h = r1.y + r1.height - r0.y;
-                g.setColor(HL_FILL);
+                g.setColor(hlFill);
                 g.fillRect(0, y, c.getWidth(), h);
-                g.setColor(HL_EDGE);
+                g.setColor(hlEdge);
                 g.fillRect(0, y, 3, h);
+            } catch (BadLocationException ignored) {
+            }
+        }
+    }
+
+    /** Full-width tinted band of a configuration / credentials region (under the selection). */
+    private static final class RegionPainter implements Highlighter.HighlightPainter {
+        private final Region region;
+        RegionPainter(Region region) { this.region = region; }
+
+        @Override
+        public void paint(Graphics g, int p0, int p1, Shape bounds, JTextComponent c) {
+            try {
+                Rectangle r0 = c.modelToView2D(p0).getBounds();
+                Rectangle r1 = c.modelToView2D(p1).getBounds();
+                int y = r0.y;
+                int h = r1.y + r1.height - r0.y;
+                g.setColor(region.fill);
+                g.fillRect(0, y, c.getWidth(), h);
+                if (region.credentials) {
+                    // dashed right-hand rule: "to be provided at run time"
+                    Graphics2D g2 = (Graphics2D) g.create();
+                    g2.setColor(region.edge);
+                    g2.setStroke(new BasicStroke(2f, BasicStroke.CAP_BUTT, BasicStroke.JOIN_MITER, 1f, new float[]{4f, 3f}, 0f));
+                    g2.drawLine(c.getWidth() - 6, y, c.getWidth() - 6, y + h);
+                    g2.dispose();
+                }
             } catch (BadLocationException ignored) {
             }
         }
@@ -209,7 +304,7 @@ class JsCodeView extends JPanel {
         @Override
         public Dimension getPreferredSize() {
             int digits = Math.max(3, String.valueOf(lineCount()).length());
-            int w = getFontMetrics(getFont()).charWidth('0') * digits + 14;
+            int w = getFontMetrics(getFont()).charWidth('0') * digits + 26;
             return new Dimension(w, textPane.getPreferredSize().height + 8);
         }
 
@@ -230,14 +325,22 @@ class JsCodeView extends JPanel {
                 try {
                     Rectangle r = textPane.modelToView2D(root.getElement(i).getStartOffset()).getBounds();
                     int line = i + 1;
+                    Region region = regionAt(line);
+                    if (region != null) {
+                        g2.setColor(region.fill);
+                        g2.fillRect(0, r.y, w, r.height);
+                        g2.setColor(region.edge);
+                        g2.fillRect(0, r.y, 3, r.height);
+                        if (region.credentials) key(g2, 5, r.y + (r.height - 9) / 2, region.edge);
+                    }
                     boolean hl = line >= hlStart && line <= hlEnd;
                     if (hl) {
-                        g2.setColor(HL_FILL);
+                        g2.setColor(hlFill);
                         g2.fillRect(0, r.y, w, r.height);
-                        g2.setColor(HL_EDGE);
+                        g2.setColor(hlEdge);
                         g2.fillRect(w - 3, r.y, 3, r.height);
                     }
-                    g2.setColor(hl ? HL_EDGE.darker() : GUTTER_FG);
+                    g2.setColor(hl ? hlEdge.darker() : region != null ? region.edge.darker() : GUTTER_FG);
                     String s = String.valueOf(line);
                     g2.drawString(s, w - 8 - fm.stringWidth(s), r.y + fm.getAscent());
                 } catch (BadLocationException ignored) {
@@ -245,6 +348,16 @@ class JsCodeView extends JPanel {
             }
             g2.setColor(new Color(225, 225, 225));
             g2.drawLine(w - 1, clip.y, w - 1, clip.y + clip.height);
+        }
+
+        /** Tiny key glyph (credential line). */
+        private void key(Graphics2D g2, int x, int y, Color c) {
+            g2.setColor(c);
+            g2.setStroke(new BasicStroke(1.5f));
+            g2.drawOval(x, y, 5, 5);
+            g2.drawLine(x + 5, y + 3, x + 11, y + 3);
+            g2.drawLine(x + 9, y + 3, x + 9, y + 6);
+            g2.drawLine(x + 11, y + 3, x + 11, y + 5);
         }
     }
 }

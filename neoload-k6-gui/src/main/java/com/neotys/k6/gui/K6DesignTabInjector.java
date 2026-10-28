@@ -217,7 +217,7 @@ final class K6DesignTabInjector {
         int idx = anchorTabIndex(tp);
         int at = idx + 1;
         for (K6LivePanel p : panels) {
-            tp.insertTab(p.flavor.tabTitle, NeoLoadGuiInjector.loadK6Icon(), p, p.flavor.tooltip, at++);
+            tp.insertTab(p.flavor.tabTitle, p.flavor.icon(), p, p.flavor.tooltip, at++);
         }
         tp.revalidate();
         tp.repaint();
@@ -462,6 +462,7 @@ final class K6DesignTabInjector {
     // Debug channel (no UI automation needed): ~/.neotys/neoload-k6-cmd.request, one command per line:
     //   tab | tab-kafka | tab-sql   select a K6 tab     tab-userpaths     back to User Paths
     //   select A|B|C      select a node of NeoLoad's User Path tree by labels (e.g. MyPath|Actions|Tx|/login)
+    //   k6select A|B      select a node of the displayed K6 panel's own tree (e.g. Configuration Kafka|Identifiants SASL)
     //   capture           write ~/.neotys/neoload-k6-capture.png
     // =====================================================================
 
@@ -498,6 +499,9 @@ final class K6DesignTabInjector {
                     tabs.setSelectedIndex(0);
                 } else if (c.startsWith("select ")) {
                     selectInNativeTree(c.substring(7).split("\\|"));
+                } else if (c.startsWith("k6select ")) {
+                    K6LivePanel showing = showingPanel();
+                    if (showing != null) showing.selectByNames(java.util.Arrays.asList(c.substring(9).split("\\|")));
                 } else if (c.equals("capture")) {
                     capture();
                 }

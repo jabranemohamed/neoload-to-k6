@@ -2661,7 +2661,13 @@
 <!--******************************************************************************-->
 <custom-action actionType="KafkaSendAction" isHit="true" name="Publier la commande" uid="a7c6d5f2-0006-4000-8000-000000000610">
     <description>Publie la commande sur le topic Kafka pizza-orders (xk6-kafka côté K6).</description>
-    <custom-action-parameter name="bootstrap.servers" type="TEXT" value="localhost:9092"/>
+    <custom-action-parameter name="bootstrap.servers" type="TEXT" value="localhost:9093"/>
+    <custom-action-parameter name="security.protocol" type="TEXT" value="SASL_SSL"/>
+    <custom-action-parameter name="sasl.mechanism" type="TEXT" value="PLAIN"/>
+    <custom-action-parameter name="sasl.jaas.config" type="TEXT" value="org.apache.kafka.common.security.plain.PlainLoginModule required username=&quot;pizza-producer&quot; password=&quot;demo-secret&quot;;"/>
+    <custom-action-parameter name="ssl.truststore.location" type="TEXT" value="${NL-CustomResources}/kafka.truststore.jks"/>
+    <custom-action-parameter name="ssl.truststore.type" type="TEXT" value="JKS"/>
+    <custom-action-parameter name="ssl.truststore.password" type="TEXT" value="demo-truststore"/>
     <custom-action-parameter name="topic" type="TEXT" value="pizza-orders"/>
     <custom-action-parameter name="key" type="TEXT" value="${pizzaId}"/>
     <custom-action-parameter name="value" type="TEXT" value="{&quot;pizzaId&quot;:&quot;${pizzaId}&quot;,&quot;pizzaName&quot;:&quot;${pizzaName}&quot;,&quot;stars&quot;:${stars},&quot;source&quot;:&quot;neoload&quot;}"/>
@@ -2672,7 +2678,10 @@
 </custom-action>
 <custom-action actionType="KafkaSendAction" isHit="true" name="Publier l'audit" uid="a7c6d5f2-0006-4000-8000-000000000620">
     <description>Trace d'audit sur un second topic.</description>
-    <custom-action-parameter name="bootstrap.servers" type="TEXT" value="localhost:9092"/>
+    <custom-action-parameter name="bootstrap.servers" type="TEXT" value="localhost:9093"/>
+    <custom-action-parameter name="security.protocol" type="TEXT" value="SASL_SSL"/>
+    <custom-action-parameter name="sasl.mechanism" type="TEXT" value="PLAIN"/>
+    <custom-action-parameter name="sasl.jaas.config" type="TEXT" value="org.apache.kafka.common.security.plain.PlainLoginModule required username=&quot;pizza-producer&quot; password=&quot;demo-secret&quot;;"/>
     <custom-action-parameter name="topic" type="TEXT" value="pizza-audit"/>
     <custom-action-parameter name="value" type="TEXT" value="order ${pizzaId} by ${login}"/>
 </custom-action>

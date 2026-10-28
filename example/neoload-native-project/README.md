@@ -36,7 +36,7 @@ neoload-native-project/
 |---|---|---|
 | 01 - Connexion | `POST /api/users/token/login`, extracteur `token` | `http.post` |
 | 02 - Commande | `POST /api/pizza`, extracteurs `pizzaName`/`pizzaId` | `http.post` |
-| 03 - Publication Kafka | **KafkaSendAction** « Publier la commande » (topic `pizza-orders`, clé `${pizzaId}`, valeur JSON, headers, `acks=all`) + « Publier l'audit » (topic `pizza-audit`) | `kafkaProducer_pizzaOrders.produce({...})` (xk6-kafka), `close()` dans `teardown()` |
+| 03 - Publication Kafka | **KafkaSendAction** « Publier la commande » (topic `pizza-orders`, clé `${pizzaId}`, valeur JSON, headers, `acks=all`, `SASL_SSL` / `PLAIN` avec `sasl.jaas.config` et truststore JKS) + « Publier l'audit » (topic `pizza-audit`) | `kafkaProducer_pizzaOrders.produce({...})` (xk6-kafka) avec `sasl: KAFKA_SASL` / `tls: KAFKA_TLS` (mot de passe jamais copié → `KAFKA_SASL_PASSWORD`), `close()` dans `teardown()` |
 
 ### Parcours utilisateur `Parcours_SQL_Inventaire` (onglet **K6 SQL**)
 

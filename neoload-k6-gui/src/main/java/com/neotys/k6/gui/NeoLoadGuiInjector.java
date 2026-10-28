@@ -69,6 +69,39 @@ public class NeoLoadGuiInjector {
         return k6Icon;
     }
 
+    private static final java.util.Map<Color, Icon> tintedIcons = new java.util.HashMap<>();
+
+    /**
+     * The K6 icon recoloured: every saturated (orange) pixel takes the hue/saturation of
+     * [tint], keeping its own brightness; white/grey pixels (the logo) are left as is.
+     */
+    static Icon loadK6Icon(Color tint) {
+        if (tint == null) return loadK6Icon();
+        Icon cached = tintedIcons.get(tint);
+        if (cached != null) return cached;
+        Icon base = loadK6Icon();
+        BufferedImage src = new BufferedImage(base.getIconWidth(), base.getIconHeight(), BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = src.createGraphics();
+        base.paintIcon(null, g, 0, 0);
+        g.dispose();
+        float[] t = Color.RGBtoHSB(tint.getRed(), tint.getGreen(), tint.getBlue(), null);
+        BufferedImage out = new BufferedImage(src.getWidth(), src.getHeight(), BufferedImage.TYPE_INT_ARGB);
+        for (int y = 0; y < src.getHeight(); y++) {
+            for (int x = 0; x < src.getWidth(); x++) {
+                int argb = src.getRGB(x, y);
+                int a = (argb >>> 24);
+                if (a == 0) { out.setRGB(x, y, argb); continue; }
+                float[] hsb = Color.RGBtoHSB((argb >> 16) & 0xff, (argb >> 8) & 0xff, argb & 0xff, null);
+                if (hsb[1] < 0.25f) { out.setRGB(x, y, argb); continue; } // white / grey: keep
+                int rgb = Color.HSBtoRGB(t[0], Math.max(t[1], hsb[1] * 0.9f), hsb[2] * t[2]);
+                out.setRGB(x, y, (a << 24) | (rgb & 0xffffff));
+            }
+        }
+        Icon icon = new ImageIcon(out);
+        tintedIcons.put(tint, icon);
+        return icon;
+    }
+
     /**
      * Claude AI icon (warm brown/beige circle with "AI").
      */
