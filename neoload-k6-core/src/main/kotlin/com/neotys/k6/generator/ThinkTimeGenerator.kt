@@ -47,11 +47,10 @@ object ThinkTimeGenerator {
         return trimmed.toDoubleOrNull() ?: 1.0
     }
 
-    private fun formatNumber(value: Double): String {
-        return if (value == value.toLong().toDouble()) {
-            value.toLong().toString()
-        } else {
-            String.format("%.2f", value)
-        }
+    /** JS number literal, locale independent (never "0,50"), millisecond precision, no trailing zeros. */
+    fun formatNumber(value: Double): String {
+        if (value == value.toLong().toDouble()) return value.toLong().toString()
+        val text = String.format(java.util.Locale.ROOT, "%.3f", value).trimEnd('0').trimEnd('.')
+        return if (text.isEmpty() || text == "-0") "0" else text
     }
 }

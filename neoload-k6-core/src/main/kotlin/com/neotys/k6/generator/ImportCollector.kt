@@ -26,6 +26,8 @@ class ImportCollector {
     fun needHtmlParser() = addImport("k6/html", "parseHTML")
     fun needEncoding() = addImport("k6/encoding", "b64encode")
     fun needTrend() = addImport("k6/metrics", "Trend")
+    /** k6/execution (default export `exec`): scenario/iteration information */
+    fun needExecution() = addDefaultImport("k6/execution", "exec")
     fun needCounter() = addImport("k6/metrics", "Counter")
 
     /** xk6-kafka v2.1.0 extension (k6/x/kafka) */

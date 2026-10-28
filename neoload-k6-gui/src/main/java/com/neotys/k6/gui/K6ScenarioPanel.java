@@ -188,7 +188,7 @@ class K6ScenarioPanel extends JPanel {
         final int gen = ++generation;
         working = true;
         setStatus(userRequested ? "Rechargement du projet…" : "Chargement du projet…", false);
-        new Thread(() -> {
+        new Thread(null, () -> {
             try {
                 LiveConverter.LoadedProject lp = converter.load(Paths.get(dir));
                 SwingUtilities.invokeLater(() -> {
@@ -227,10 +227,10 @@ class K6ScenarioPanel extends JPanel {
                 SwingUtilities.invokeLater(() -> {
                     if (gen != generation) return;
                     working = false;
-                    setStatus("Erreur de chargement : " + ex.getMessage(), true);
+                    setStatus("Erreur de chargement : " + describe(ex), true);
                 });
             }
-        }, "K6-Scenario-Load").start();
+        }, "K6-Scenario-Load", 256L * 1024 * 1024).start();
     }
 
     private void convertSelected() {
@@ -240,7 +240,7 @@ class K6ScenarioPanel extends JPanel {
         final int gen = ++generation;
         working = true;
         setStatus("Conversion du scénario « " + name + " »…", false);
-        new Thread(() -> {
+        new Thread(null, () -> {
             try {
                 LiveConverter.LiveScenario script = converter.convertScenario(lp, name);
                 StyledDocument doc = JsCodeView.buildDocument(script.getContent());
@@ -259,14 +259,14 @@ class K6ScenarioPanel extends JPanel {
                     applyPendingSelection();
                 });
             } catch (Throwable ex) {
-                NeoLoadK6Agent.log("K6 runtime tab: conversion failed: " + ex);
+                NeoLoadK6Agent.log("K6 runtime tab: conversion failed: " + ex + stackSummary(ex));
                 SwingUtilities.invokeLater(() -> {
                     if (gen != generation) return;
                     working = false;
-                    setStatus("Erreur de conversion : " + ex.getMessage(), true);
+                    setStatus("Erreur de conversion : " + describe(ex), true);
                 });
             }
-        }, "K6-Scenario-Convert").start();
+        }, "K6-Scenario-Convert", 256L * 1024 * 1024).start();
     }
 
     /** Each population block of `options` gets its own light band so the scenarios stand out. */
@@ -319,6 +319,18 @@ class K6ScenarioPanel extends JPanel {
         if (sb.length() == 0) sb.append("Aucun avertissement. Le fichier importe les scripts des parcours (scripts/…) exportés par « Exporter vers K6… » ; lancez-le avec k6 run scenarios/<fichier>.js.");
         warningsArea.setText(sb.toString());
         warningsArea.setCaretPosition(0);
+    }
+
+    private static String stackSummary(Throwable ex) {
+        StringBuilder sb = new StringBuilder();
+        StackTraceElement[] st = ex.getStackTrace();
+        for (int i = 0; i < Math.min(14, st.length); i++) sb.append("\n    at ").append(st[i]);
+        return sb.toString();
+    }
+
+    private static String describe(Throwable ex) {
+        String msg = ex.getMessage();
+        return ex.getClass().getSimpleName() + (msg == null || msg.isEmpty() ? "" : " — " + msg);
     }
 
     private void setStatus(String text, boolean error) {

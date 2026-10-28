@@ -73,6 +73,9 @@ class NeoLoadXmlParser {
             scenarios = scenarios,
         )
 
+        if (ctx.disabledElements > 0) {
+            ctx.warn("${ctx.disabledElements} element(s) disabled in NeoLoad (enabled=\"false\") were skipped")
+        }
         return ParseResult(project, ctx.warnings)
     }
 
@@ -229,6 +232,29 @@ class NeoLoadXmlParser {
             ))
         }
 
+        // List variables (inline table; NeoLoad stores the rows as a Java-serialized String[][])
+        forEachElement(doc, "variable-list") { el ->
+            val columns = mutableListOf<String>()
+            val colElements = el.getElementsByTagName("column")
+            for (j in 0 until colElements.length) {
+                columns.add((colElements.item(j) as Element).getAttribute("name"))
+            }
+            val valuesEl = el.getElementsByTagName("values").item(0)
+            val rows = valuesEl?.textContent?.trim()?.let { decodeSerializedRows(it) } ?: emptyList()
+            if (valuesEl != null && rows.isEmpty()) {
+                ctx.warn("List variable '${el.getAttribute("name")}': values could not be decoded")
+            }
+            variables.add(ListVariable(
+                name = el.getAttribute("name"),
+                columnNames = columns.ifEmpty { listOf("value") },
+                rows = rows,
+                order = if (el.getAttribute("order") == "2") FileOrder.RANDOM else FileOrder.SEQUENTIAL,
+                description = getDescriptionText(el),
+                changePolicy = policyFromInt(el.getAttribute("policy")),
+                scope = rangeToScope(el.getAttribute("range")),
+            ))
+        }
+
         // Counter variables
         forEachElement(doc, "variable-counter") { el ->
             variables.add(CounterVariable(
@@ -364,6 +390,11 @@ class NeoLoadXmlParser {
      * Parses any element by its tag name into the appropriate Step type.
      */
     private fun parseElement(el: Element, uidIndex: Map<String, Element>, ctx: ParserContext): Step? {
+        // Elements disabled in NeoLoad (enabled="false") are not executed: skip them
+        if (el.getAttribute("enabled") == "false") {
+            ctx.disabledElements++
+            return null
+        }
         return when (el.tagName) {
             "http-action", "http-dynamic-resources-action", "http-soap-action" ->
                 parseHttpAction(el, ctx)
@@ -500,6 +531,8 @@ class NeoLoadXmlParser {
             ?: params["sasl.username"]?.takeIf { it.isNotEmpty() }
         val saslPassword = Regex("password\\s*=\\s*\"([^\"]*)\"").find(jaas)?.groupValues?.get(1)
             ?: params["sasl.password"]?.takeIf { it.isNotEmpty() }
+        // Confluent registry credentials: basic.auth.user.info = "user:password"
+        val registryUser = params["basic.auth.user.info"]?.substringBefore(':')?.trim()?.ifEmpty { null }
 
         val step = KafkaSendStep(
             name = name,
@@ -517,6 +550,7 @@ class NeoLoadXmlParser {
             saslMechanism = params["sasl.mechanism"]?.trim()?.ifEmpty { null },
             saslUsername = saslUser,
             saslPassword = saslPassword,
+            schemaRegistryUser = registryUser,
             sslTruststoreLocation = params["ssl.truststore.location"]?.trim()?.ifEmpty { null },
             acks = params["acks"]?.trim()?.ifEmpty { null },
             compressionType = params["compression.type"]?.trim()?.ifEmpty { null },
@@ -1189,6 +1223,30 @@ class NeoLoadXmlParser {
         }
 
         return loadPolicy
+    }
+
+    /**
+     * Decodes the rows of a list variable: base64 of a Java-serialized `String[][]`
+     * (one array per row). Deserialization is restricted to String arrays.
+     */
+    internal fun decodeSerializedRows(base64: String): List<List<String>> {
+        return try {
+            val bytes = java.util.Base64.getMimeDecoder().decode(base64)
+            val input = java.io.ObjectInputStream(java.io.ByteArrayInputStream(bytes))
+            input.objectInputFilter = java.io.ObjectInputFilter.Config.createFilter("java.lang.String;[Ljava.lang.String;[[Ljava.lang.String;!*")
+            when (val obj = input.readObject()) {
+                is Array<*> -> obj.map { row ->
+                    when (row) {
+                        is Array<*> -> row.map { it?.toString() ?: "" }
+                        null -> emptyList()
+                        else -> listOf(row.toString())
+                    }
+                }
+                else -> emptyList()
+            }
+        } catch (e: Exception) {
+            emptyList()
+        }
     }
 
     // --- Utility methods ---

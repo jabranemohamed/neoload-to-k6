@@ -22,6 +22,7 @@ object VariableGenerator {
             when (variable) {
                 is ConstantVariable -> generateConstant(variable, builder)
                 is FileVariable -> generateFileVariable(variable, builder, context)
+                is ListVariable -> generateListVariable(variable, builder, context)
                 is CounterVariable -> generateCounter(variable, builder)
                 is RandomNumberVariable -> generateRandom(variable, builder)
                 is JavaScriptVariable -> generateJavaScript(variable, builder, context)
@@ -35,6 +36,45 @@ object VariableGenerator {
         builder.line("const $varName = __ENV.${variable.name.uppercase().replace(Regex("[^A-Z0-9]"), "_")} || '${escapeJs(value)}';")
     }
 
+    /** NeoLoad list variable → SharedArray with the rows embedded in the script. */
+    private fun generateListVariable(variable: ListVariable, builder: K6ScriptBuilder, context: GeneratorContext) {
+        context.imports.addImport("k6/data", "SharedArray")
+        val varName = SanitizeName.toJsIdentifier(variable.name)
+        builder.emptyLine()
+        builder.comment("List variable: ${variable.name} (${variable.rows.size} row(s), columns: ${variable.columnNames.joinToString(", ")})")
+        builder.openBlock("const data_$varName = new SharedArray('$varName', function ()")
+        builder.line("return [")
+        for (row in variable.rows) {
+            val cells = variable.columnNames.mapIndexed { i, col -> "'${escapeJs(col)}': '${escapeJs(row.getOrNull(i) ?: "")}'" }
+            builder.line("  { ${cells.joinToString(", ")} },")
+        }
+        builder.line("];")
+        builder.closeBlock(");")
+        generateRowAccessor(varName, variable.order, variable.changePolicy, builder, context)
+    }
+
+    /**
+     * `get_<var>()` returns the row of a file/list variable:
+     * - random order → random row;
+     * - "each VU" policy → one row per VU (`__VU`), stable across iterations;
+     * - otherwise → the next row for every iteration of the whole test
+     *   (`exec.scenario.iterationInTest`, unique across VUs, like NeoLoad's shared sequential access).
+     * Works in setup()/teardown() too (no `__ITER` there): falls back to the VU number.
+     */
+    private fun generateRowAccessor(varName: String, order: FileOrder, policy: ChangePolicy, builder: K6ScriptBuilder, context: GeneratorContext) {
+        val data = "data_$varName"
+        when {
+            order == FileOrder.RANDOM ->
+                builder.line("function get_$varName() { return $data.length ? $data[Math.floor(Math.random() * $data.length)] : {}; }")
+            policy == ChangePolicy.EACH_USER ->
+                builder.line("function get_$varName() { const vu = typeof __VU === 'number' ? __VU : 1; return $data.length ? $data[Math.max(0, vu - 1) % $data.length] : {}; }")
+            else -> {
+                context.imports.needExecution()
+                builder.line("function get_$varName() { let i; try { i = exec.scenario.iterationInTest; } catch (e) { i = typeof __VU === 'number' ? Math.max(0, __VU - 1) : 0; } return $data.length ? $data[i % $data.length] : {}; }")
+            }
+        }
+    }
+
     private fun generateFileVariable(variable: FileVariable, builder: K6ScriptBuilder, context: GeneratorContext) {
         context.imports.addImport("k6/data", "SharedArray")
         val varName = SanitizeName.toJsIdentifier(variable.name)
@@ -43,7 +83,7 @@ object VariableGenerator {
         builder.emptyLine()
         builder.comment("File variable: ${variable.name} (from $fileName)")
         builder.openBlock("const data_$varName = new SharedArray('$varName', function ()")
-            .line("return open('../data/$fileName').split('\\n') // path relative to scripts/")
+            .line("return open('../data/$fileName').split(/\\r?\\n/) // path relative to scripts/ (CRLF safe)")
             .line("  .filter(line => line.trim() !== '')")
         if (variable.isFirstLineHeader) {
             builder.line("  .slice(1) // skip header")
@@ -59,15 +99,8 @@ object VariableGenerator {
         builder.closeBlock(");")
         builder.emptyLine()
 
-        // Helper to get current row based on VU and iteration
-        when (variable.order) {
-            FileOrder.RANDOM -> {
-                builder.line("function get_$varName() { return data_$varName[Math.floor(Math.random() * data_$varName.length)]; }")
-            }
-            else -> {
-                builder.line("function get_$varName() { return data_$varName[(__VU * __ITER) % data_$varName.length]; }")
-            }
-        }
+        // Helper to get the current row (sequential rows are shared by all VUs, as in NeoLoad)
+        generateRowAccessor(varName, variable.order, variable.changePolicy, builder, context)
     }
 
     private fun generateCounter(variable: CounterVariable, builder: K6ScriptBuilder) {

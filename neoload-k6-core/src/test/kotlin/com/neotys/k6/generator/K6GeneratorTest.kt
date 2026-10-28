@@ -103,7 +103,7 @@ class K6GeneratorTest {
 
         assertThat(result.content).contains("import { sleep } from 'k6';")
         assertThat(result.content).contains("sleep(2)")
-        assertThat(result.content).contains("sleep(0.40")
+        assertThat(result.content).contains("sleep(0.4 + Math.random() * 0.2)")
     }
 
     @Test
@@ -206,6 +206,27 @@ class K6GeneratorTest {
 
         assertThat(result.content).contains("WARNING: Custom action 'SAPAction'")
         assertThat(result.warnings).anyMatch { it.contains("SAPAction") }
+    }
+
+    @Test
+    fun `think times must be locale independent JS numbers`() {
+        val previous = java.util.Locale.getDefault()
+        java.util.Locale.setDefault(java.util.Locale.FRANCE)
+        try {
+            assertThat(ThinkTimeGenerator.formatNumber(0.004)).isEqualTo("0.004")
+            assertThat(ThinkTimeGenerator.formatNumber(1.5)).isEqualTo("1.5")
+            assertThat(ThinkTimeGenerator.formatNumber(2.0)).isEqualTo("2")
+            assertThat(ThinkTimeGenerator.formatNumber(0.0001)).isEqualTo("0")
+            val project = NeoLoadProject(
+                userPaths = listOf(UserPath(name = "Delay", actions = Container(steps = listOf(DelayStep(duration = "4ms"), ThinkTimeStep(duration = "1500ms")))))
+            )
+            val content = generator.generate(project.userPaths[0], project).content
+            assertThat(content).contains("sleep(0.004); // 4ms")
+            assertThat(content).contains("sleep(1.5); // 1500ms")
+            assertThat(content).doesNotContain("sleep(0,")
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
     }
 
     @Test

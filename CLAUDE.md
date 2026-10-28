@@ -278,6 +278,9 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | Custom Action | Commenté avec warning |
 | Server | `const BASE_URL_* = __ENV.BASE_URL_* \|\| 'https://...'` |
 | Variable fichier CSV | `SharedArray` + `get_<var>()` (ligne courante), CSV copié dans `data/` |
+| Variable liste (valeurs inline) | `SharedArray` avec les lignes embarquées (valeurs Java sérialisées décodées) + `get_<var>()` |
+| Ligne courante d'une variable fichier/liste | ordre aléatoire → ligne aléatoire ; politique « par VU » → une ligne par VU ; sinon ligne suivante à chaque itération du test (`exec.scenario.iterationInTest`, partagé entre VU comme NeoLoad), utilisable aussi dans `setup()` |
+| Élément désactivé (`enabled="false"`) | Ignoré (NeoLoad ne l'exécute pas) ; un avertissement donne le nombre d'éléments ignorés |
 | Population (Runtime) | un scénario k6 `<population>: { exec: '<population>', … }` + `export function <population>(data)` appelant le(s) parcours (répartition pondérée) |
 | Charge constante + durée « par temps » | `executor: 'constant-vus'`, `vus`, `duration` |
 | Charge constante + durée « par itération » | `executor: 'per-vu-iterations'`, `vus`, `iterations` |
@@ -290,6 +293,7 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 
 ### Optimisations appliquées
 
+0. **Robustesse à l'exécution** — les extracteurs tolèrent une réponse vide ou non JSON (`(res.body || '')`, `try { res.json() }`) : comme dans NeoLoad, une requête en échec donne la valeur par défaut au lieu d'interrompre l'itération ; les nombres générés (`sleep(1.5)`) ne dépendent pas de la locale de la machine
 1. **BASE_URL constants** — Les URLs de serveurs sont extraites en constantes avec override `__ENV`
 2. **COMMON_HEADERS** — Les headers répétés dans >50% des requêtes sont extraits dans un objet partagé
 3. **Filtrage des variables** — Seules les variables réellement référencées par le parcours sont incluses
@@ -348,6 +352,8 @@ Sécurité : `KAFKA_SASL_USERNAME` (préremplie depuis `sasl.jaas.config`), `KAF
 dans le script), `KAFKA_CA_PEM` (CA au format PEM, à exporter du truststore JKS NeoLoad avec
 `keytool -exportcert -rfc`), `KAFKA_TLS_INSECURE=true` pour ignorer la vérification TLS, `SCHEMA_REGISTRY_URL`.
 Les messages Avro sont sérialisés avec le schéma `<topic>-value` (ou `value.schema`) récupéré dans le registry.
+Si l'action définit `basic.auth.user.info` (`user:password` du registry Confluent), l'utilisateur est repris dans
+`SCHEMA_REGISTRY_USERNAME` et le mot de passe attendu dans `SCHEMA_REGISTRY_PASSWORD` (jamais copié).
 
 ### Scripts avec SQL (xk6-sql)
 
@@ -515,6 +521,7 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **Protocoles non-HTTP** | SAP, Citrix → signalés comme non convertibles |
 | **Kafka** | Converti en code xk6-kafka v2.1.0 — nécessite un binaire k6 buildé avec `CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0` (le k6 standard ne connaît pas `k6/x/kafka`, et le provisioning automatique ne couvre pas cette extension communautaire). Truststore JKS à exporter en PEM. Seule l'action d'envoi (`KafkaSendAction`) est convertie |
 | **SQL** | `autoCommit=false` / `batchSize` NeoLoad sans équivalent (xk6-sql est en auto-commit) ; plusieurs ordres dans un même `sqlStatement` peuvent être refusés par certains drivers ; Oracle et DB2 sans driver xk6-sql officiel |
+| **Gros projets** | Vérifié sur un projet réel de 51 parcours / 1 900 requêtes / 15 actions Kafka (conversion CLI en 2 s, onglets K6 en moins d'une seconde par parcours). Les gros CSV (plusieurs centaines de Mo) sont copiés tels quels dans `data/` et chargés par `open()` : prévoir la mémoire côté k6 |
 | **Résultats .db** | Format binaire propriétaire NeoLoad, non lisible directement → on utilise les rapports HTML |
 | **Onglet K6** | Lit le projet sur disque : les modifications non enregistrées dans NeoLoad ne sont pas visibles tant que le projet n'est pas sauvegardé (⌘S) |
 | **Ollama** | Doit être lancé avant (`ollama serve`), modèle 3b limité en qualité d'analyse |

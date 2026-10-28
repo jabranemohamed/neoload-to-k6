@@ -57,7 +57,13 @@ class NeoLoadXmlParserTest {
               </http-action>
               <loop-action name="Refresh" uid="loop-refresh" loop="3">
                 <embedded-action>req-refresh</embedded-action>
+                <embedded-action>req-disabled</embedded-action>
               </loop-action>
+              <http-action actionType="1" enabled="false" method="GET" name="/api/disabled" path="/api/disabled" serverUid="api.example.com" uid="req-disabled"/>
+              <variable-list name="pce_list" offset="1" order="1" policy="5" range="1" uid="v-list" whenOutOfValues="CYCLE_VALUES">
+                <column name="NUM_PCE" number="0"/>
+                <values><![CDATA[rO0ABXVyABRbW0xqYXZhLmxhbmcuU3RyaW5nOzJNCa2EMuRXAgAAeHAAAAABdXIAE1tMamF2YS5sYW5nLlN0cmluZzut0lbn6R17RwIAAHhwAAAAAXQADjI0MzAyNjA0ODU0ODY0]]></values>
+              </variable-list>
               <http-action actionType="1" method="GET" name="/api/refresh" path="/api/refresh" serverUid="api.example.com" uid="req-refresh"/>
               <population uid="Pop">
                 <split factor="100.0" virtualUserUid="Parcours"/>
@@ -84,7 +90,15 @@ class NeoLoadXmlParserTest {
         val loop = (userPath.actions.steps[1] as LoopStep).loop
         assertThat(loop.name).isEqualTo("Refresh")
         assertThat(loop.count).isEqualTo(3)
+        // the disabled request is skipped (NeoLoad does not execute it)
         assertThat(loop.steps).hasSize(1)
+        assertThat(result.warnings.map { it.message }).anyMatch { it.contains("1 element(s) disabled") }
+
+        // list variable: rows decoded from the Java-serialized String[][]
+        val list = result.project.variables.filterIsInstance<ListVariable>().single()
+        assertThat(list.name).isEqualTo("pce_list")
+        assertThat(list.columnNames).containsExactly("NUM_PCE")
+        assertThat(list.rows).containsExactly(listOf("24302604854864"))
 
         val file = result.project.variables.filterIsInstance<FileVariable>().single()
         assertThat(file.path).isEqualTo("variables/users.csv")

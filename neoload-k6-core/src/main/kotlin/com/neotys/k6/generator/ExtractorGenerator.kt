@@ -72,10 +72,11 @@ object ExtractorGenerator {
         if (ext.matchNumber > 1) {
             builder.comment("JSONPath: $jsonPath (match #${ext.matchNumber})")
             val tmp = "${varName}_$responseVar"
-            builder.line("let ${tmp}Array = $responseVar.json('$k6Path');")
+            builder.line("let ${tmp}Array; try { ${tmp}Array = $responseVar.json('$k6Path'); } catch (e) { ${tmp}Array = undefined; }")
             builder.line("ctx.$varName = Array.isArray(${tmp}Array) && ${tmp}Array.length >= ${ext.matchNumber} ? ${tmp}Array[${ext.matchNumber - 1}] : $defaultExpr;")
         } else {
-            builder.line("ctx.$varName = $responseVar.json('$k6Path') || $defaultExpr;")
+            // res.json() throws on a non-JSON body (failed request, HTML error page): NeoLoad falls back to the default value
+            builder.line("try { ctx.$varName = $responseVar.json('$k6Path') || $defaultExpr; } catch (e) { ctx.$varName = $defaultExpr; }")
         }
     }
 
@@ -98,11 +99,11 @@ object ExtractorGenerator {
             // extracted from several requests in one scope (let redeclaration is illegal)
             val tmp = "${varName}_$responseVar"
             if (ext.matchNumber > 1) {
-                builder.line("let ${tmp}Matches = $responseVar.body.matchAll(/${escapeJsRegex(pattern)}/g);")
+                builder.line("let ${tmp}Matches = String($responseVar.body || '').matchAll(/${escapeJsRegex(pattern)}/g);")
                 builder.line("let ${tmp}All = [...${tmp}Matches];")
                 builder.line("ctx.$varName = ${tmp}All.length >= ${ext.matchNumber} ? (${tmp}All[${ext.matchNumber - 1}][1] || ${tmp}All[${ext.matchNumber - 1}][0]) : $defaultExpr;")
             } else {
-                builder.line("let ${tmp}Match = $responseVar.body.match(/${escapeJsRegex(pattern)}/);")
+                builder.line("let ${tmp}Match = String($responseVar.body || '').match(/${escapeJsRegex(pattern)}/);")
                 builder.line("ctx.$varName = ${tmp}Match ? (${tmp}Match[1] || ${tmp}Match[0]) : $defaultExpr;")
             }
         } catch (e: Exception) {
@@ -126,7 +127,7 @@ object ExtractorGenerator {
 
         builder.comment("XPath: ${ext.xpath} — converted to k6/html (may need manual adjustment)")
         builder.line("try {")
-        builder.line("  let ${varName}Doc = parseHTML($responseVar.body);")
+        builder.line("  let ${varName}Doc = parseHTML(String($responseVar.body || ''));")
         // Best-effort XPath to CSS selector conversion
         val cssSelector = xpathToCssHint(ext.xpath!!)
         builder.line("  ctx.$varName = ${varName}Doc.find('$cssSelector').first().text() || $defaultExpr;")

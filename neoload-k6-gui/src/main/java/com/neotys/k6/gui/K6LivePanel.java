@@ -281,7 +281,7 @@ class K6LivePanel extends JPanel {
         final int gen = ++generation;
         working = true;
         setStatus(userRequested ? "Rechargement du projet…" : "Chargement du projet…", false);
-        new Thread(() -> {
+        new Thread(null, () -> {
             try {
                 LiveConverter.LoadedProject lp = converter.load(Paths.get(dir));
                 SwingUtilities.invokeLater(() -> {
@@ -325,10 +325,10 @@ class K6LivePanel extends JPanel {
                 SwingUtilities.invokeLater(() -> {
                     if (gen != generation) return;
                     working = false;
-                    setStatus("Erreur de chargement : " + ex.getMessage(), true);
+                    setStatus("Erreur de chargement : " + describe(ex), true);
                 });
             }
-        }, "K6-Live-Load").start();
+        }, "K6-Live-Load", 256L * 1024 * 1024).start();
     }
 
     private void convertSelected() {
@@ -338,7 +338,7 @@ class K6LivePanel extends JPanel {
         final int gen = ++generation;
         working = true;
         setStatus("Conversion de « " + name + " »…", false);
-        new Thread(() -> {
+        new Thread(null, () -> {
             try {
                 LiveConverter.LiveScript script = converter.convert(lp, name, null);
                 StyledDocument doc = JsCodeView.buildDocument(script.getContent());
@@ -366,14 +366,14 @@ class K6LivePanel extends JPanel {
                     if (pendingSelection.isEmpty() && flavor.protocol != null) selectFirstOfFlavor(script);
                 });
             } catch (Throwable ex) {
-                NeoLoadK6Agent.log("K6 tab: conversion failed: " + ex);
+                NeoLoadK6Agent.log("K6 tab: conversion failed: " + ex + stackSummary(ex));
                 SwingUtilities.invokeLater(() -> {
                     if (gen != generation) return;
                     working = false;
-                    setStatus("Erreur de conversion : " + ex.getMessage(), true);
+                    setStatus("Erreur de conversion : " + describe(ex), true);
                 });
             }
-        }, "K6-Live-Convert").start();
+        }, "K6-Live-Convert", 256L * 1024 * 1024).start();
     }
 
     // =====================================================================
@@ -484,6 +484,18 @@ class K6LivePanel extends JPanel {
         if (sb.length() == 0) sb.append("Aucun avertissement. Enregistrez le projet dans NeoLoad (⌘S) pour actualiser l'aperçu.");
         warningsArea.setText(sb.toString());
         warningsArea.setCaretPosition(0);
+    }
+
+    private static String stackSummary(Throwable ex) {
+        StringBuilder sb = new StringBuilder();
+        StackTraceElement[] st = ex.getStackTrace();
+        for (int i = 0; i < Math.min(14, st.length); i++) sb.append("\n    at ").append(st[i]);
+        return sb.toString();
+    }
+
+    private static String describe(Throwable ex) {
+        String msg = ex.getMessage();
+        return ex.getClass().getSimpleName() + (msg == null || msg.isEmpty() ? "" : " — " + msg);
     }
 
     private void setStatus(String text, boolean error) {

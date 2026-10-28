@@ -131,7 +131,18 @@ object KafkaGenerator {
                 builder.line("const $envName = __ENV.$envName || '${escapeJs(url)}';")
                 val opts = mutableListOf("url: $envName")
                 if (tlsConst != null && url.startsWith("https", ignoreCase = true)) opts.add("tls: $tlsConst")
-                if (saslConst != null) opts.add("basicAuth: { username: KAFKA_SASL_USERNAME, password: KAFKA_SASL_PASSWORD }")
+                val registryStep = kafkaSteps.first { it.schemaRegistryUrl == url }
+                val registryUser = registryStep.schemaRegistryUser
+                if (registryUser != null) {
+                    val userEnv = if (constName == "schemaRegistry") "SCHEMA_REGISTRY_USERNAME" else "SCHEMA_REGISTRY_USERNAME_${index + 1}"
+                    val pwdEnv = if (constName == "schemaRegistry") "SCHEMA_REGISTRY_PASSWORD" else "SCHEMA_REGISTRY_PASSWORD_${index + 1}"
+                    builder.line("const $userEnv = __ENV.$userEnv || '${escapeJs(registryUser)}';")
+                    builder.line("const $pwdEnv = __ENV.$pwdEnv || ${if (saslConst != null) "KAFKA_SASL_PASSWORD" else "''"}; // basic.auth.user.info password not copied: set $pwdEnv")
+                    opts.add("basicAuth: { username: $userEnv, password: $pwdEnv }")
+                    context.warnings.add("Kafka: schema registry password (basic.auth.user.info) not copied in the script — set $pwdEnv at run time")
+                } else if (saslConst != null) {
+                    opts.add("basicAuth: { username: KAFKA_SASL_USERNAME, password: KAFKA_SASL_PASSWORD }")
+                }
                 builder.line("const $constName = new SchemaRegistry({ ${opts.joinToString(", ")} });")
                 endMark(builder, context)
             }

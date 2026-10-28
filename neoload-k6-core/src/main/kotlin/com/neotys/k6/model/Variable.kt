@@ -32,6 +32,20 @@ data class FileVariable(
     override val scope: VariableScope = VariableScope.GLOBAL,
 ) : Variable
 
+/**
+ * NeoLoad "List" variable: an inline table of values (columns + rows) stored in the project
+ * instead of a CSV file. Generated like a file variable, with the rows embedded in the script.
+ */
+data class ListVariable(
+    override val name: String,
+    val columnNames: List<String> = emptyList(),
+    val rows: List<List<String>> = emptyList(),
+    val order: FileOrder = FileOrder.SEQUENTIAL,
+    override val description: String? = null,
+    override val changePolicy: ChangePolicy = ChangePolicy.EACH_ITERATION,
+    override val scope: VariableScope = VariableScope.GLOBAL,
+) : Variable
+
 data class CounterVariable(
     override val name: String,
     val start: Int = 1,

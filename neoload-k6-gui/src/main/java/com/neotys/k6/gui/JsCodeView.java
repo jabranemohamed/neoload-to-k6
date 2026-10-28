@@ -69,7 +69,8 @@ class JsCodeView extends JPanel {
 
     private static final Pattern TOKENS = Pattern.compile(
         "(?<comment>//[^\\n]*|/\\*[\\s\\S]*?\\*/)" +
-        "|(?<string>'(?:[^'\\\\\\n]|\\\\.)*'|\"(?:[^\"\\\\\\n]|\\\\.)*\"|`(?:[^`\\\\]|\\\\.)*`)" +
+        // unrolled-loop form: (a|b)* makes java.util.regex recurse once per character and overflow the stack on long tokens
+        "|(?<string>'[^'\\\\\\n]*+(?:\\\\.[^'\\\\\\n]*+)*+'|\"[^\"\\\\\\n]*+(?:\\\\.[^\"\\\\\\n]*+)*+\"|`[^`\\\\]*+(?:\\\\.[^`\\\\]*+)*+`)" +
         "|(?<keyword>\\b(?:import|export|from|const|let|var|function|return|if|else|for|while|do|switch|case|break|continue|default|new|try|catch|finally|throw|typeof|instanceof|null|undefined|true|false|this|of|in)\\b)" +
         "|(?<number>\\b\\d+(?:\\.\\d+)?\\b)" +
         "|(?<call>\\b(?:http|check|group|sleep|console|JSON|Math|Date|open|__ENV|SharedArray)\\b)");

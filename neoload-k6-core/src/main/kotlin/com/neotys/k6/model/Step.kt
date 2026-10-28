@@ -62,6 +62,8 @@ data class KafkaSendStep(
     val saslUsername: String? = null,
     /** Clear-text password found in sasl.jaas.config; never copied in the generated script. */
     val saslPassword: String? = null,
+    /** Schema-registry basic-auth user (NeoLoad basic.auth.user.info "user:password"); password never copied. */
+    val schemaRegistryUser: String? = null,
     val sslTruststoreLocation: String? = null,
     val acks: String? = null,
     val compressionType: String? = null,

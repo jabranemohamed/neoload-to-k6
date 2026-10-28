@@ -49,7 +49,7 @@ class VariableInliner(
             val baseName = varName.substring(0, dotIndex)
             val columnName = varName.substring(dotIndex + 1)
             val variable = variableMap[baseName]
-            if (variable is FileVariable) {
+            if (variable is FileVariable || variable is ListVariable) {
                 return "\${get_${SanitizeName.toJsIdentifier(baseName)}()['$columnName']}"
             }
         }
@@ -65,6 +65,11 @@ class VariableInliner(
             is ConstantVariable -> "\${${SanitizeName.toJsIdentifier(varName)}}"
             // Bare reference to a file variable = its first column (NeoLoad semantics)
             is FileVariable -> {
+                val first = variable.columnNames.firstOrNull()
+                if (first != null) "\${get_${SanitizeName.toJsIdentifier(varName)}()['$first']}"
+                else "\${get_${SanitizeName.toJsIdentifier(varName)}()}"
+            }
+            is ListVariable -> {
                 val first = variable.columnNames.firstOrNull()
                 if (first != null) "\${get_${SanitizeName.toJsIdentifier(varName)}()['$first']}"
                 else "\${get_${SanitizeName.toJsIdentifier(varName)}()}"

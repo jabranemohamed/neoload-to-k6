@@ -12,6 +12,9 @@ class ParserContext(
 ) {
     private val locationStack = ArrayDeque<String>()
 
+    /** Elements skipped because they are disabled in NeoLoad (enabled="false"). */
+    var disabledElements: Int = 0
+
     fun pushLocation(location: String) {
         locationStack.addLast(location)
     }
