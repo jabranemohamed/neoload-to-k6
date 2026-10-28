@@ -1,0 +1,35 @@
+package com.neotys.k6.converter
+
+import java.nio.file.Path
+
+/**
+ * Configuration for the conversion pipeline.
+ */
+data class ConversionConfig(
+    /** NeoLoad project directory containing YAML files. */
+    val projectDir: Path,
+
+    /** Output directory for generated K6 scripts. */
+    val outputDir: Path,
+
+    /** Filter: only convert these User Paths (empty = all). */
+    val userPathFilter: Set<String> = emptySet(),
+
+    /** Which scenario to use for K6 options generation (null = first found). */
+    val scenarioName: String? = null,
+
+    /** Generate the helpers module. */
+    val generateHelpers: Boolean = true,
+
+    /** Generate the README. */
+    val generateReadme: Boolean = true,
+
+    /** Generate the conversion report. */
+    val generateReport: Boolean = true,
+
+    /** Include SLA profiles as K6 thresholds. */
+    val includeThresholds: Boolean = true,
+
+    /** Base URL override (replaces server URLs). */
+    val baseUrlOverride: String? = null,
+)

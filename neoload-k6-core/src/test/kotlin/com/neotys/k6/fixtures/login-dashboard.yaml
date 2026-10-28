@@ -1,0 +1,112 @@
+name: Test Project
+
+servers:
+- name: api-server
+  host: api.example.com
+  scheme: https
+  port: 443
+
+variables:
+- name: username
+  value: testuser
+- name: password
+  value: testpass123
+- name: csvUsers
+  path: users.csv
+  column-names: [login, pwd, email]
+  delimiter: ","
+  is-first-line-header: true
+- name: requestId
+  min: 1000
+  max: 9999
+
+user-paths:
+- name: Login and Dashboard
+  user-session: reset_on
+  actions:
+    steps:
+    - transaction:
+        name: Login
+        steps:
+        - request:
+            name: POST Login
+            url: /api/auth/login
+            server: api-server
+            method: POST
+            headers:
+            - name: Content-Type
+              value: application/json
+            - name: Accept
+              value: application/json
+            body: '{"username":"${username}","password":"${password}"}'
+            extractors:
+            - name: authToken
+              jsonpath: $.token
+              default: no-token
+            - name: sessionId
+              regexp: "session_id=([a-f0-9]+)"
+              from: header
+              header-name: Set-Cookie
+            assertions:
+            - contains: token
+            - status-code: 200
+        - delay: 1s
+
+    - transaction:
+        name: Get Dashboard
+        steps:
+        - request:
+            name: GET Dashboard
+            url: /api/dashboard
+            server: api-server
+            method: GET
+            headers:
+            - name: Authorization
+              value: Bearer ${authToken}
+            - name: X-Session-Id
+              value: ${sessionId}
+            assertions:
+            - jsonpath: $.data.widgets
+              contains: widgets
+            - status-code: 200
+        - think-time: 2s
+
+    - transaction:
+        name: Search Products
+        steps:
+        - request:
+            name: GET Search
+            url: /api/products/search?q=laptop&page=1
+            server: api-server
+            method: GET
+            headers:
+            - name: Authorization
+              value: Bearer ${authToken}
+            extractors:
+            - name: firstProductId
+              jsonpath: $.results[0].id
+              default: "0"
+            assertions:
+            - contains: results
+
+scenarios:
+- name: Load Test
+  populations:
+  - name: Default Population
+    constant-load:
+      users: 10
+      duration: 5m
+
+populations:
+- name: Default Population
+  user-paths:
+  - name: Login and Dashboard
+    distribution: 100.0
+
+sla-profiles:
+- name: Default SLA
+  thresholds:
+  - metric: avg_resp_time
+    condition: "< 500ms"
+  - metric: error_rate
+    condition: "< 1%"

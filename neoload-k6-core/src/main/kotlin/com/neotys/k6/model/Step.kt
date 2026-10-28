@@ -1,0 +1,142 @@
+package com.neotys.k6.model
+
+/**
+ * Sealed interface representing all possible step types in a NeoLoad User Path.
+ * This is the central type hierarchy that parsers produce and generators consume.
+ */
+sealed interface Step
+
+/** An HTTP request step. */
+data class RequestStep(val request: Request) : Step
+
+/** A named transaction grouping steps for metrics. */
+data class TransactionStep(val transaction: Transaction) : Step
+
+/** A fixed delay (think time). */
+data class DelayStep(val duration: String, val name: String? = null) : Step
+
+/** A think time with optional variability. */
+data class ThinkTimeStep(
+    val duration: String,
+    val name: String? = null,
+    val variability: Double? = null, // percentage 0.0-1.0
+) : Step
+
+/** A counted loop. */
+data class LoopStep(val loop: Loop) : Step
+
+/** A conditional while loop. */
+data class WhileStep(val whileLoop: WhileLoop) : Step
+
+/** An if/then/else conditional branch. */
+data class IfStep(val ifThenElse: IfThenElse) : Step
+
+/** A switch/case branch. */
+data class SwitchStep(val switch: SwitchBlock) : Step
+
+/** An inline JavaScript step. */
+data class JavaScriptStep(val name: String? = null, val script: String) : Step
+
+/** A Kafka message publication (NeoLoad KafkaSendAction) — generated as xk6-kafka v2 code. */
+data class KafkaSendStep(
+    val name: String,
+    val topic: String,
+    val bootstrapServers: String,
+    val key: String? = null,
+    val value: String = "",
+) : Step
+
+/** A custom action step (protocol-specific, e.g. SAP, Citrix). */
+data class CustomActionStep(
+    val type: String,
+    val name: String? = null,
+    val parameters: Map<String, String> = emptyMap(),
+) : Step
+
+// --- Flow control structures ---
+
+data class Loop(
+    val name: String? = null,
+    val count: Int = 1,
+    val steps: List<Step> = emptyList(),
+)
+
+data class WhileLoop(
+    val name: String? = null,
+    val conditions: List<Condition> = emptyList(),
+    val match: MatchType = MatchType.ANY,
+    val maxIterations: Int = 100,
+    val steps: List<Step> = emptyList(),
+)
+
+data class IfThenElse(
+    val name: String? = null,
+    val conditions: List<Condition> = emptyList(),
+    val match: MatchType = MatchType.ANY,
+    val then: Container = Container(),
+    val elseContainer: Container? = null,
+)
+
+data class SwitchBlock(
+    val name: String? = null,
+    val value: String,
+    val cases: List<SwitchCase> = emptyList(),
+    val defaultCase: Container? = null,
+)
+
+data class SwitchCase(
+    val value: String,
+    val steps: List<Step> = emptyList(),
+)
+
+data class Condition(
+    val operand1: String,
+    val operator: ConditionOperator,
+    val operand2: String? = null,
+)
+
+enum class ConditionOperator {
+    EQUALS,
+    NOT_EQUALS,
+    CONTAINS,
+    NOT_CONTAINS,
+    STARTS_WITH,
+    ENDS_WITH,
+    MATCHES,
+    EXISTS,
+    NOT_EXISTS,
+    GREATER_THAN,
+    LESS_THAN,
+    GREATER_OR_EQUAL,
+    LESS_OR_EQUAL;
+
+    companion object {
+        fun fromString(value: String): ConditionOperator = when (value.lowercase().replace(" ", "_")) {
+            "equals", "==" -> EQUALS
+            "not_equals", "!=" -> NOT_EQUALS
+            "contains" -> CONTAINS
+            "not_contains" -> NOT_CONTAINS
+            "starts_with" -> STARTS_WITH
+            "ends_with" -> ENDS_WITH
+            "matches", "match_regexp" -> MATCHES
+            "exists" -> EXISTS
+            "not_exists" -> NOT_EXISTS
+            "greater_than", "greater", ">" -> GREATER_THAN
+            "less_than", "less", "<" -> LESS_THAN
+            "greater_or_equal", ">=" -> GREATER_OR_EQUAL
+            "less_or_equal", "<=" -> LESS_OR_EQUAL
+            else -> EQUALS
+        }
+    }
+}
+
+enum class MatchType {
+    ANY, ALL;
+
+    companion object {
+        fun fromString(value: String?): MatchType = when (value?.lowercase()) {
+            "all" -> ALL
+            else -> ANY
+        }
+    }
+}

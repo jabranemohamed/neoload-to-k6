@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NeoLoad Results Analyzer</title>
+    <link rel="stylesheet" href="/style.css">
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+</head>
+<body>
+    <!-- Theme toggle + header bar -->
+    <nav class="top-bar">
+        <span class="nav-brand"><b>NeoLoad</b> Analyzer</span>
+        <div class="nav-actions">
+            <button class="theme-toggle" onclick="toggleTheme()" title="Changer le thème">
+                <span id="themeIcon">🌙</span>
+            </button>
+        </div>
+    </nav>
+
+    <!-- Main report (rendered from /api/report) -->
+    <div id="reportContainer">
+        <div class="loading-full">Chargement du rapport...</div>
+    </div>
+
+    <!-- Claude AI prompt bar (sticky bottom) -->
+    <div class="claude-bar">
+        <div class="claude-bar-inner">
+            <span class="claude-label">💬 Claude AI</span>
+            <input type="text" id="claudePrompt" placeholder="Posez une question sur les résultats (ex: quelles transactions sont les plus lentes ?)" />
+            <button onclick="askClaude()" id="claudeBtn">Analyser</button>
+        </div>
+        <div class="claude-response" id="claudeResponse"></div>
+    </div>
+
+    <script src="/app.js"></script>
+</body>
+</html>

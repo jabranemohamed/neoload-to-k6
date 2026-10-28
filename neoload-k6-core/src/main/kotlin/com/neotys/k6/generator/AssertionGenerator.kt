@@ -1,0 +1,148 @@
+package com.neotys.k6.generator
+
+import com.neotys.k6.model.Assertion
+import com.neotys.k6.model.AssertionStrategy
+
+/**
+ * Generates K6 check() calls from NeoLoad assertions.
+ */
+object AssertionGenerator {
+
+    /**
+     * Generates check() calls for a set of assertions.
+     * @param responseVar the JS variable name holding the HTTP response
+     * @param assertions the list of assertions to process
+     * @param builder the code builder
+     * @param context the generator context
+     * @param requestName optional request name for check labels
+     */
+    fun generate(
+        responseVar: String,
+        assertions: List<Assertion>,
+        builder: K6ScriptBuilder,
+        context: GeneratorContext,
+        requestName: String? = null,
+    ) {
+        if (assertions.isEmpty()) return
+
+        context.imports.needCheck()
+        builder.emptyLine()
+
+        val checks = mutableListOf<Pair<String, String>>() // label -> predicate
+
+        for (assertion in assertions) {
+            val check = generateCheck(assertion, context, requestName)
+            if (check != null) {
+                checks.add(check)
+            }
+        }
+
+        if (checks.isEmpty()) return
+
+        builder.openBlock("check($responseVar,")
+        for ((index, check) in checks.withIndex()) {
+            val comma = if (index < checks.size - 1) "," else ""
+            builder.line("'${escapeJs(check.first)}': (r) => ${check.second}$comma")
+        }
+        builder.closeBlock(");")
+    }
+
+    private fun generateCheck(
+        assertion: Assertion,
+        context: GeneratorContext,
+        requestName: String?,
+    ): Pair<String, String>? {
+        val prefix = requestName?.let { "$it - " } ?: ""
+
+        return when (assertion.strategy) {
+            AssertionStrategy.STATUS_CODE -> {
+                val label = assertion.name ?: "${prefix}status is ${assertion.statusCode}"
+                val predicate = if (assertion.not) {
+                    "r.status !== ${assertion.statusCode}"
+                } else {
+                    "r.status === ${assertion.statusCode}"
+                }
+                label to predicate
+            }
+
+            AssertionStrategy.CONTAINS -> {
+                val value = assertion.contains!!
+                val label = assertion.name ?: "${prefix}body contains '${value.take(30)}'"
+                val predicate = if (assertion.not) {
+                    "!r.body.includes('${escapeJs(value)}')"
+                } else {
+                    "r.body.includes('${escapeJs(value)}')"
+                }
+                label to predicate
+            }
+
+            AssertionStrategy.REGEXP -> {
+                val pattern = assertion.regexp!!
+                val label = assertion.name ?: "${prefix}body matches /${pattern.take(30)}/"
+                val predicate = if (assertion.not) {
+                    "!/${escapeJsRegex(pattern)}/.test(r.body)"
+                } else {
+                    "/${escapeJsRegex(pattern)}/.test(r.body)"
+                }
+                label to predicate
+            }
+
+            AssertionStrategy.JSONPATH -> {
+                val path = assertion.jsonpath!!
+                val k6Path = path.removePrefix("$.").removePrefix("$")
+                val label = assertion.name ?: "${prefix}json $path exists"
+                val containsCheck = assertion.contains?.let { value ->
+                    if (assertion.not) {
+                        "r.json('$k6Path') !== '${escapeJs(value)}'"
+                    } else {
+                        "r.json('$k6Path') === '${escapeJs(value)}' || JSON.stringify(r.json('$k6Path')).includes('${escapeJs(value)}')"
+                    }
+                }
+                val predicate = containsCheck ?: if (assertion.not) {
+                    "r.json('$k6Path') === undefined || r.json('$k6Path') === null"
+                } else {
+                    "r.json('$k6Path') !== undefined && r.json('$k6Path') !== null"
+                }
+                label to predicate
+            }
+
+            AssertionStrategy.XPATH -> {
+                context.warnings.add("Assertion XPath '${assertion.xpath}' requires manual conversion")
+                val label = assertion.name ?: "${prefix}xpath ${assertion.xpath}"
+                val predicate = "true /* TODO: XPath assertion — manual conversion needed: ${assertion.xpath} */"
+                label to predicate
+            }
+
+            AssertionStrategy.HEADER -> {
+                val headerName = assertion.headerName!!
+                val label = assertion.name ?: "${prefix}header '$headerName' present"
+                val predicate = if (assertion.headerValue != null) {
+                    if (assertion.not) {
+                        "r.headers['$headerName'] !== '${escapeJs(assertion.headerValue)}'"
+                    } else {
+                        "r.headers['$headerName'] === '${escapeJs(assertion.headerValue)}'"
+                    }
+                } else {
+                    if (assertion.not) {
+                        "r.headers['$headerName'] === undefined"
+                    } else {
+                        "r.headers['$headerName'] !== undefined"
+                    }
+                }
+                label to predicate
+            }
+
+            AssertionStrategy.UNKNOWN -> {
+                context.warnings.add("Unknown assertion type: ${assertion.name ?: "unnamed"}")
+                null
+            }
+        }
+    }
+
+    private fun escapeJs(s: String): String = s
+        .replace("\\", "\\\\")
+        .replace("'", "\\'")
+        .replace("\n", "\\n")
+
+    private fun escapeJsRegex(s: String): String = s.replace("/", "\\/")
+}

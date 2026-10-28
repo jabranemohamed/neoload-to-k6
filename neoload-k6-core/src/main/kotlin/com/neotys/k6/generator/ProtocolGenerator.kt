@@ -1,0 +1,60 @@
+package com.neotys.k6.generator
+
+import com.neotys.k6.model.Step
+
+/**
+ * Extension point for protocol-specific generators.
+ * Implement this interface and register via ServiceLoader to add support
+ * for additional protocols (WebSocket, gRPC, Browser, etc.).
+ */
+interface ProtocolGenerator {
+
+    /**
+     * Returns true if this generator can handle the given step.
+     */
+    fun canHandle(step: Step): Boolean
+
+    /**
+     * Generates K6 code for the given step.
+     */
+    fun generate(step: Step, builder: K6ScriptBuilder, context: GeneratorContext)
+
+    /**
+     * Returns the K6 imports required by this generator.
+     */
+    fun requiredImports(): Set<K6Import>
+}
+
+data class K6Import(val module: String, val name: String)
+
+/**
+ * Shared context passed to generators during code generation.
+ */
+data class GeneratorContext(
+    val imports: ImportCollector,
+    val variableInliner: com.neotys.k6.transform.VariableInliner,
+    val serverResolver: com.neotys.k6.transform.ServerResolver,
+    val warnings: MutableList<String> = mutableListOf(),
+    val requestCounter: RequestCounter = RequestCounter(),
+    /** Maps server UID → BASE_URL constant name (e.g., "h2-portailfournisseur.grdf.net" → "BASE_URL_H2_...") */
+    val serverConstantMap: MutableMap<String, String> = mutableMapOf(),
+    /** Headers that are common across most requests → extracted into COMMON_HEADERS */
+    val commonHeaders: MutableMap<String, String> = mutableMapOf(),
+    /** Maps "bootstrapServers|topic" → Kafka producer constant name (xk6-kafka v2) */
+    val kafkaProducerMap: MutableMap<String, String> = mutableMapOf(),
+    /** Unique-suffix counters for generated local variables (e.g. while-loop counters) */
+    val nameCounters: MutableMap<String, Int> = mutableMapOf(),
+)
+
+/**
+ * Generates unique variable names for HTTP responses.
+ */
+class RequestCounter {
+    private var count = 0
+    fun next(): String {
+        count++
+        return "res$count"
+    }
+
+    fun reset() { count = 0 }
+}

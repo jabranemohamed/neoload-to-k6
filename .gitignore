@@ -1,0 +1,25 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# Compiled stubs (regenerated from stubs-src)
+neoload-k6-action/stubs-classes/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+.kotlin/
+
+# macOS
+.DS_Store
+
+# Local secrets / config
+*.env
+.env*
+local.properties
+*.key
+
+# Logs
+*.log

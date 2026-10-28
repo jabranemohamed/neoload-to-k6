@@ -1,0 +1,179 @@
+name: E-Commerce Demo
+
+servers:
+- name: api-server
+  host: api.ecommerce-demo.com
+  scheme: https
+  port: 443
+  basic-authentication:
+    login: apiuser
+    password: "${API_PASSWORD}"
+
+variables:
+- name: username
+  value: demo_user
+- name: password
+  value: demo_pass
+- name: searchTerm
+  value: laptop
+- name: quantity
+  min: 1
+  max: 5
+
+user-paths:
+- name: Purchase Flow
+  user-session: reset_on
+  actions:
+    steps:
+    # ---- Login ----
+    - transaction:
+        name: 01 - Login
+        steps:
+        - request:
+            name: POST Login
+            url: /api/v2/auth/login
+            server: api-server
+            method: POST
+            headers:
+            - name: Content-Type
+              value: application/json
+            - name: Accept
+              value: application/json
+            - name: X-Client-Version
+              value: "2.0"
+            body: '{"username":"${username}","password":"${password}","rememberMe":true}'
+            extractors:
+            - name: authToken
+              jsonpath: $.data.accessToken
+              default: NO_TOKEN
+            - name: refreshToken
+              jsonpath: $.data.refreshToken
+            - name: userId
+              jsonpath: $.data.user.id
+            - name: cartId
+              regexp: "cart_id=([a-f0-9-]+)"
+              from: header
+              header-name: Set-Cookie
+            assertions:
+            - status-code: 200
+            - jsonpath: $.data.accessToken
+            - contains: accessToken
+        - think-time: 2s
+
+    # ---- Search ----
+    - transaction:
+        name: 02 - Search Products
+        steps:
+        - request:
+            name: GET Search
+            url: /api/v2/products/search?q=${searchTerm}&page=1&limit=20
+            server: api-server
+            method: GET
+            headers:
+            - name: Authorization
+              value: Bearer ${authToken}
+            extractors:
+            - name: firstProductId
+              jsonpath: $.data.results[0].id
+              default: "0"
+            - name: firstProductName
+              jsonpath: $.data.results[0].name
+            - name: totalResults
+              jsonpath: $.data.pagination.total
+            assertions:
+            - status-code: 200
+            - jsonpath: $.data.results
+              contains: results
+        - delay: 1s
+
+    # ---- Product Details ----
+    - transaction:
+        name: 03 - View Product
+        steps:
+        - request:
+            name: GET Product Detail
+            url: /api/v2/products/${firstProductId}
+            server: api-server
+            method: GET
+            headers:
+            - name: Authorization
+              value: Bearer ${authToken}
+            extractors:
+            - name: productPrice
+              jsonpath: $.data.price
+            - name: productSku
+              jsonpath: $.data.sku
+            assertions:
+            - status-code: 200
+            - jsonpath: $.data.id
+        - think-time: 3s
+
+    # ---- Add to Cart ----
+    - transaction:
+        name: 04 - Add to Cart
+        steps:
+        - request:
+            name: POST Add to Cart
+            url: /api/v2/cart/${cartId}/items
+            server: api-server
+            method: POST
+            headers:
+            - name: Authorization
+              value: Bearer ${authToken}
+            - name: Content-Type
+              value: application/json
+            body: '{"productId":"${firstProductId}","quantity":${quantity},"sku":"${productSku}"}'
+            assertions:
+            - status-code: 201
+            - contains: itemId
+        - delay: 500ms
+
+    # ---- Checkout ----
+    - transaction:
+        name: 05 - Checkout
+        steps:
+        - request:
+            name: POST Checkout
+            url: /api/v2/checkout
+            server: api-server
+            method: POST
+            headers:
+            - name: Authorization
+              value: Bearer ${authToken}
+            - name: Content-Type
+              value: application/json
+            body: '{"cartId":"${cartId}","paymentMethod":"credit_card","shippingAddress":{"street":"123 Main St","city":"Paris","zip":"75001"}}'
+            extractors:
+            - name: orderId
+              jsonpath: $.data.orderId
+            assertions:
+            - status-code: 200
+            - jsonpath: $.data.orderId
+            - contains: orderId
+
+scenarios:
+- name: Standard Load
+  populations:
+  - name: Buyers
+    rampup-load:
+      min-users: 0
+      max-users: 50
+      increment-users: 5
+      increment-every: 30s
+      duration: 10m
+
+populations:
+- name: Buyers
+  user-paths:
+  - name: Purchase Flow
+    distribution: 100.0
+
+sla-profiles:
+- name: Production SLA
+  thresholds:
+  - metric: avg_resp_time
+    condition: "< 500ms"
+  - metric: percentile_95
+    condition: "< 1000ms"
+  - metric: error_rate
+    condition: "< 2%"

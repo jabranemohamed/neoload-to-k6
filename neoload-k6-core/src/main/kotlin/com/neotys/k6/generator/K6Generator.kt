@@ -1,0 +1,500 @@
+package com.neotys.k6.generator
+
+import com.neotys.k6.model.*
+import com.neotys.k6.transform.ServerResolver
+import com.neotys.k6.transform.SanitizeName
+import com.neotys.k6.transform.VariableInliner
+import java.util.ServiceLoader
+
+/**
+ * Main K6 script generator. Orchestrates sub-generators to produce
+ * complete K6 scripts from NeoLoad User Paths.
+ */
+class K6Generator {
+
+    private val protocolGenerators: List<ProtocolGenerator> = ServiceLoader
+        .load(ProtocolGenerator::class.java)
+        .toList()
+
+    /**
+     * Generates a K6 script for a single User Path.
+     *
+     * @param embedScenario if true, embeds `export const options` in the script.
+     *                      if false, scenario options are in a separate file.
+     */
+    fun generate(
+        userPath: UserPath,
+        project: NeoLoadProject,
+        scenario: Scenario? = null,
+        embedScenario: Boolean = true,
+    ): GeneratedScript {
+        val imports = ImportCollector()
+        val serverResolver = ServerResolver(project.servers)
+        val extractorNames = VariableInliner.collectExtractorNames(userPath)
+
+        // Collect all variable names actually referenced in this User Path
+        val referencedVarNames = collectReferencedVariables(userPath)
+
+        // Filter project variables to only those used by this User Path
+        val relevantVariables = project.variables.filter { variable ->
+            variable.name in referencedVarNames
+        }
+
+        val variableInliner = VariableInliner(relevantVariables, extractorNames)
+
+        val context = GeneratorContext(
+            imports = imports,
+            variableInliner = variableInliner,
+            serverResolver = serverResolver,
+        )
+
+        val body = K6ScriptBuilder()
+
+        // Generate server base URL constants (only servers used by this User Path)
+        generateServerConstants(userPath, serverResolver, body, context)
+
+        // Generate common headers constant
+        generateCommonHeaders(userPath, body, context)
+
+        // Generate variable declarations (only variables used by this User Path)
+        VariableGenerator.generateDeclarations(relevantVariables, body, context)
+
+        // Generate Kafka producer declarations (xk6-kafka v2.1.0) if the path publishes to Kafka
+        val kafkaSteps = KafkaGenerator.collectKafkaSteps(userPath)
+        KafkaGenerator.generateDeclarations(kafkaSteps, body, context)
+
+        // Generate K6 options (only if embedding scenario in script)
+        if (embedScenario) {
+            val matchingScenario = scenario ?: project.scenarios.firstOrNull()
+            // Filter scenario to only the population(s) linked to this User Path
+            val filteredScenario = filterScenarioForUserPath(matchingScenario, userPath, project.populations)
+            ScenarioGenerator.generate(filteredScenario, project.slaProfiles, body)
+        }
+
+        // Generate setup() from User Path init
+        userPath.init?.let { init ->
+            if (init.steps.isNotEmpty()) {
+                body.emptyLine()
+                body.openBlock("export function setup()")
+                body.line("let ctx = {};")
+                generateSteps(init.steps, body, context)
+                body.line("return ctx;")
+                body.closeBlock()
+            }
+        }
+
+        // Generate default function from User Path actions
+        body.emptyLine()
+        val hasInit = userPath.init?.steps?.isNotEmpty() == true
+        if (hasInit) {
+            body.openBlock("export default function (data)")
+        } else {
+            body.openBlock("export default function ()")
+        }
+
+        body.line("let ctx = {};")
+
+        // Cookie jar management based on session policy
+        if (userPath.userSession == UserSession.RESET_ON) {
+            imports.needHttp()
+            body.line("http.cookieJar().clear(); // Session reset ON")
+        }
+
+        generateSteps(userPath.actions.steps, body, context)
+
+        // User Path level assertions
+        if (userPath.assertions.isNotEmpty()) {
+            body.emptyLine()
+            body.comment("User Path level assertions")
+            // These apply globally — generate as a warning comment
+            for (assertion in userPath.assertions) {
+                val desc = assertion.name ?: assertion.contains ?: assertion.jsonpath ?: "unknown"
+                body.comment("TODO: Global assertion — $desc (apply to all requests or specific check)")
+            }
+        }
+
+        body.closeBlock()
+
+        // Generate teardown() from User Path end (+ Kafka producer cleanup)
+        val endSteps = userPath.end?.steps ?: emptyList()
+        if (endSteps.isNotEmpty() || kafkaSteps.isNotEmpty()) {
+            body.emptyLine()
+            body.openBlock("export function teardown(data)")
+            if (endSteps.isNotEmpty()) {
+                body.line("let ctx = {};")
+                generateSteps(endSteps, body, context)
+            }
+            if (kafkaSteps.isNotEmpty()) {
+                if (endSteps.isNotEmpty()) body.emptyLine()
+                KafkaGenerator.generateTeardownCloses(body, context)
+            }
+            body.closeBlock()
+        }
+
+        // Assemble final script: imports + body
+        val finalScript = K6ScriptBuilder()
+        finalScript.raw(imports.generateImports())
+        finalScript.append(body)
+        finalScript.emptyLine()
+
+        // Post-generation optimization: extract repeated string literals into constants
+        val rawContent = finalScript.build()
+        val optimizedContent = ScriptOptimizer.optimize(rawContent)
+
+        return GeneratedScript(
+            fileName = "${SanitizeName.toFileName(userPath.name)}.js",
+            content = optimizedContent,
+            warnings = context.warnings,
+            userPathName = userPath.name,
+            needsHelpers = imports.hasHelperImports(),
+            needsKafka = kafkaSteps.isNotEmpty(),
+        )
+    }
+
+    /**
+     * Scans a User Path and collects all variable names that are actually referenced.
+     * Looks for ${varName} patterns in URLs, headers, bodies, conditions, and JS scripts.
+     */
+    private fun collectReferencedVariables(userPath: UserPath): Set<String> {
+        val refs = mutableSetOf<String>()
+        val varPattern = Regex("\\$\\{([^}]+)}")
+
+        fun scanString(s: String?) {
+            if (s == null) return
+            varPattern.findAll(s).forEach { match ->
+                val varRef = match.groupValues[1]
+                // Handle "varName.column" → add "varName"
+                val baseName = varRef.split(".").first()
+                refs.add(baseName)
+                refs.add(varRef) // also add the full ref
+            }
+        }
+
+        fun scanSteps(steps: List<Step>) {
+            for (step in steps) {
+                when (step) {
+                    is RequestStep -> {
+                        val req = step.request
+                        scanString(req.url)
+                        scanString(req.body)
+                        req.headers.forEach { scanString(it.value) }
+                    }
+                    is TransactionStep -> scanSteps(step.transaction.steps)
+                    is LoopStep -> scanSteps(step.loop.steps)
+                    is WhileStep -> {
+                        scanSteps(step.whileLoop.steps)
+                        step.whileLoop.conditions.forEach {
+                            scanString(it.operand1)
+                            scanString(it.operand2)
+                        }
+                    }
+                    is IfStep -> {
+                        scanSteps(step.ifThenElse.then.steps)
+                        step.ifThenElse.elseContainer?.let { scanSteps(it.steps) }
+                        step.ifThenElse.conditions.forEach {
+                            scanString(it.operand1)
+                            scanString(it.operand2)
+                        }
+                    }
+                    is SwitchStep -> {
+                        scanString(step.switch.value)
+                        step.switch.cases.forEach { scanSteps(it.steps) }
+                        step.switch.defaultCase?.let { scanSteps(it.steps) }
+                    }
+                    is JavaScriptStep -> scanString(step.script)
+                    is DelayStep -> scanString(step.duration)
+                    is ThinkTimeStep -> scanString(step.duration)
+                    is KafkaSendStep -> {
+                        scanString(step.key)
+                        scanString(step.value)
+                    }
+                    is CustomActionStep -> step.parameters.values.forEach { scanString(it) }
+                }
+            }
+        }
+
+        userPath.init?.let { scanSteps(it.steps) }
+        scanSteps(userPath.actions.steps)
+        userPath.end?.let { scanSteps(it.steps) }
+
+        return refs
+    }
+
+    /**
+     * Generates BASE_URL constants for referenced servers
+     * and builds a lookup map serverUid → constant name for RequestGenerator.
+     */
+    private fun generateServerConstants(
+        userPath: UserPath,
+        serverResolver: ServerResolver,
+        builder: K6ScriptBuilder,
+        context: GeneratorContext,
+    ) {
+        val servers = serverResolver.getReferencedServers(userPath)
+        if (servers.isEmpty()) return
+
+        builder.emptyLine()
+        builder.comment("=== Server base URLs ===")
+        if (servers.size == 1) {
+            val server = servers.first()
+            builder.line("const BASE_URL = __ENV.BASE_URL || '${server.toBaseUrl()}';")
+            context.serverConstantMap[server.name] = "BASE_URL"
+        } else {
+            for (server in servers) {
+                val constName = "BASE_URL_${server.name.uppercase().replace(Regex("[^A-Z0-9]"), "_")}"
+                builder.line("const $constName = __ENV.$constName || '${server.toBaseUrl()}';")
+                context.serverConstantMap[server.name] = constName
+            }
+        }
+    }
+
+    /**
+     * Analyzes all requests in a User Path to find common headers
+     * that appear in most requests. These are extracted into a shared object.
+     */
+    private fun analyzeCommonHeaders(userPath: UserPath): Map<String, String> {
+        val headerCounts = mutableMapOf<String, MutableMap<String, Int>>() // name -> value -> count
+        var totalRequests = 0
+
+        fun scanSteps(steps: List<Step>) {
+            for (step in steps) {
+                when (step) {
+                    is RequestStep -> {
+                        totalRequests++
+                        for (h in step.request.headers) {
+                            val value = h.value ?: continue
+                            // Skip headers with variables (they differ per request)
+                            if (value.contains("\${")) continue
+                            headerCounts.getOrPut(h.name) { mutableMapOf() }
+                                .merge(value, 1) { a, b -> a + b }
+                        }
+                    }
+                    is TransactionStep -> scanSteps(step.transaction.steps)
+                    is LoopStep -> scanSteps(step.loop.steps)
+                    is WhileStep -> scanSteps(step.whileLoop.steps)
+                    is IfStep -> {
+                        scanSteps(step.ifThenElse.then.steps)
+                        step.ifThenElse.elseContainer?.let { scanSteps(it.steps) }
+                    }
+                    is SwitchStep -> {
+                        step.switch.cases.forEach { scanSteps(it.steps) }
+                        step.switch.defaultCase?.let { scanSteps(it.steps) }
+                    }
+                    else -> {}
+                }
+            }
+        }
+
+        scanSteps(userPath.actions.steps)
+        userPath.init?.let { scanSteps(it.steps) }
+        userPath.end?.let { scanSteps(it.steps) }
+
+        if (totalRequests < 3) return emptyMap()
+
+        // A header is "common" if same name+value appears in >50% of requests
+        val threshold = totalRequests / 2
+        val common = mutableMapOf<String, String>()
+        for ((name, values) in headerCounts) {
+            val topEntry = values.maxByOrNull { it.value } ?: continue
+            if (topEntry.value >= threshold) {
+                common[name] = topEntry.key
+            }
+        }
+
+        return common
+    }
+
+    /**
+     * Generates the COMMON_HEADERS constant and adds common headers to context.
+     */
+    private fun generateCommonHeaders(
+        userPath: UserPath,
+        builder: K6ScriptBuilder,
+        context: GeneratorContext,
+    ) {
+        val common = analyzeCommonHeaders(userPath)
+        if (common.isEmpty()) return
+
+        // Filter out headers we don't want to deduplicate (Host varies per server, Cookie varies)
+        val dedup = common.filter { (name, _) ->
+            !name.equals("Host", ignoreCase = true) &&
+            !name.equals("Cookie", ignoreCase = true) &&
+            !name.equals("Referer", ignoreCase = true) &&
+            !name.equals("Origin", ignoreCase = true) &&
+            !name.equals("Content-Type", ignoreCase = true)
+        }
+
+        if (dedup.isEmpty()) return
+
+        context.commonHeaders.putAll(dedup)
+
+        builder.emptyLine()
+        builder.comment("=== Common headers (shared across requests) ===")
+        builder.openBlock("const COMMON_HEADERS =")
+        for ((name, value) in dedup) {
+            builder.line("'$name': '${escapeJs(value)}',")
+        }
+        builder.closeBlock(";")
+    }
+
+    /**
+     * Generates K6 code for a list of steps.
+     * This is the main dispatch loop.
+     */
+    private fun generateSteps(steps: List<Step>, builder: K6ScriptBuilder, context: GeneratorContext) {
+        for ((index, step) in steps.withIndex()) {
+            if (index > 0) builder.emptyLine()
+            generateStep(step, builder, context)
+        }
+    }
+
+    /**
+     * Generates K6 code for a single step.
+     */
+    private fun generateStep(step: Step, builder: K6ScriptBuilder, context: GeneratorContext) {
+        // Check protocol generators first
+        for (pg in protocolGenerators) {
+            if (pg.canHandle(step)) {
+                pg.requiredImports().forEach { context.imports.addImport(it.module, it.name) }
+                pg.generate(step, builder, context)
+                return
+            }
+        }
+
+        when (step) {
+            is RequestStep -> {
+                RequestGenerator.generate(step.request, builder, context)
+            }
+
+            is TransactionStep -> {
+                context.imports.needGroup()
+                val txName = step.transaction.name
+                builder.block("group('${escapeJs(txName)}', function ()") {
+                    generateSteps(step.transaction.steps, this, context)
+
+                    // Transaction-level assertions
+                    if (step.transaction.assertions.isNotEmpty()) {
+                        emptyLine()
+                        comment("Transaction assertions for '$txName'")
+                        for (assertion in step.transaction.assertions) {
+                            val desc = assertion.name ?: assertion.contains ?: "check"
+                            comment("TODO: Transaction-level assertion — $desc")
+                        }
+                    }
+                }
+                builder.line(");")
+            }
+
+            is DelayStep -> {
+                ThinkTimeGenerator.generate(step.duration, builder, context)
+            }
+
+            is ThinkTimeStep -> {
+                ThinkTimeGenerator.generate(step.duration, builder, context, step.variability)
+            }
+
+            is LoopStep -> {
+                FlowControlGenerator.generateLoop(step.loop, builder, context, ::generateStep)
+            }
+
+            is WhileStep -> {
+                FlowControlGenerator.generateWhile(step.whileLoop, builder, context, ::generateStep)
+            }
+
+            is IfStep -> {
+                FlowControlGenerator.generateIf(step.ifThenElse, builder, context, ::generateStep)
+            }
+
+            is SwitchStep -> {
+                FlowControlGenerator.generateSwitch(step.switch, builder, context, ::generateStep)
+            }
+
+            is JavaScriptStep -> {
+                step.name?.let { builder.comment("JavaScript: $it") }
+                builder.comment("NOTE: NeoLoad JavaScript — may need manual adaptation for K6 runtime")
+                context.warnings.add("JavaScript step '${step.name ?: "inline"}': NeoLoad JS may use APIs not available in K6")
+                // Wrap in try-catch for safety
+                builder.openBlock("try")
+                for (line in step.script.lines()) {
+                    builder.line(line)
+                }
+                builder.closeBlock()
+                builder.openBlock("catch (e)")
+                builder.line("console.warn('JavaScript step error: ' + e.message);")
+                builder.closeBlock()
+            }
+
+            is KafkaSendStep -> {
+                KafkaGenerator.generate(step, builder, context)
+            }
+
+            is CustomActionStep -> {
+                builder.comment("WARNING: Custom action '${step.type}' — not convertible to K6")
+                builder.comment("Type: ${step.type}")
+                if (step.parameters.isNotEmpty()) {
+                    builder.comment("Parameters:")
+                    for ((key, value) in step.parameters) {
+                        if (key != "name" && key != step.type) {
+                            builder.comment("  $key = $value")
+                        }
+                    }
+                }
+                context.warnings.add("Custom action '${step.type}': not supported in K6, skipped")
+            }
+        }
+    }
+
+    /**
+     * Filters a scenario to only include populations linked to a specific User Path.
+     *
+     * Chain: Population.userPaths[].name == UserPath.name → PopulationPolicy.name == Population.name
+     */
+    fun filterScenarioForUserPath(
+        scenario: Scenario?,
+        userPath: UserPath,
+        populations: List<Population>,
+    ): Scenario? {
+        if (scenario == null) return null
+
+        // Find which population(s) reference this User Path
+        val linkedPopNames = findPopulationNamesForUserPath(userPath.name, populations)
+
+        if (linkedPopNames.isEmpty()) return scenario // fallback: return full scenario
+
+        // Filter scenario populations to only those linked to this User Path
+        val filteredPops = scenario.populations.filter { it.name in linkedPopNames }
+
+        return if (filteredPops.isEmpty()) {
+            scenario // fallback if no match found
+        } else {
+            scenario.copy(populations = filteredPops)
+        }
+    }
+
+    /**
+     * Finds population names that reference a given User Path name.
+     */
+    fun findPopulationNamesForUserPath(userPathName: String, populations: List<Population>): Set<String> {
+        return populations
+            .filter { pop -> pop.userPaths.any { it.name == userPathName } }
+            .map { it.name }
+            .toSet()
+    }
+
+    private fun escapeJs(s: String): String = s
+        .replace("\\", "\\\\")
+        .replace("'", "\\'")
+}
+
+/**
+ * Result of generating a K6 script.
+ */
+data class GeneratedScript(
+    val fileName: String,
+    val content: String,
+    val warnings: List<String>,
+    val userPathName: String,
+    val needsHelpers: Boolean = false,
+    /** True if the script uses xk6-kafka (needs a k6 binary built with the extension). */
+    val needsKafka: Boolean = false,
+)

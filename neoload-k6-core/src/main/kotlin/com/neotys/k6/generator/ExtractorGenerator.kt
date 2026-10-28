@@ -1,0 +1,183 @@
+package com.neotys.k6.generator
+
+import com.neotys.k6.model.DecodeType
+import com.neotys.k6.model.Extractor
+import com.neotys.k6.model.ExtractionStrategy
+import com.neotys.k6.transform.SanitizeName
+
+/**
+ * Generates K6 code for extracting values from HTTP responses.
+ * Maps NeoLoad extractors (jsonpath, regexp, xpath, header, cookie) to K6 equivalents.
+ */
+object ExtractorGenerator {
+
+    /**
+     * Generates extraction code for all extractors of a request.
+     * @param responseVar the JS variable name holding the HTTP response
+     * @param extractors the list of extractors to process
+     * @param builder the code builder
+     * @param context the generator context
+     */
+    fun generate(
+        responseVar: String,
+        extractors: List<Extractor>,
+        builder: K6ScriptBuilder,
+        context: GeneratorContext,
+    ) {
+        if (extractors.isEmpty()) return
+        builder.emptyLine()
+        builder.comment("Extract dynamic values")
+
+        for (ext in extractors) {
+            val varName = SanitizeName.toJsIdentifier(ext.name)
+            val defaultExpr = ext.defaultValue?.let { "'${escapeJs(it)}'" } ?: "null"
+
+            when (ext.strategy) {
+                ExtractionStrategy.JSONPATH -> generateJsonPath(ext, varName, responseVar, defaultExpr, builder)
+                ExtractionStrategy.REGEXP -> generateRegexp(ext, varName, responseVar, defaultExpr, builder, context)
+                ExtractionStrategy.XPATH -> generateXPath(ext, varName, responseVar, defaultExpr, builder, context)
+                ExtractionStrategy.HEADER -> generateHeader(ext, varName, responseVar, defaultExpr, builder)
+                ExtractionStrategy.COOKIE -> generateCookie(ext, varName, responseVar, defaultExpr, builder, context)
+                ExtractionStrategy.UNKNOWN -> {
+                    builder.comment("WARNING: Unknown extraction strategy for '${ext.name}'")
+                    builder.line("ctx.$varName = $defaultExpr;")
+                    context.warnings.add("Extractor '${ext.name}': unknown strategy, using default value")
+                }
+            }
+
+            // Apply decode if specified
+            when (ext.decode) {
+                DecodeType.HTML -> builder.line("ctx.$varName = ctx.$varName ? ctx.$varName.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"') : ctx.$varName;")
+                DecodeType.URL -> builder.line("ctx.$varName = ctx.$varName ? decodeURIComponent(ctx.$varName) : ctx.$varName;")
+                null -> {}
+            }
+        }
+    }
+
+    private fun generateJsonPath(
+        ext: Extractor,
+        varName: String,
+        responseVar: String,
+        defaultExpr: String,
+        builder: K6ScriptBuilder,
+    ) {
+        val jsonPath = ext.jsonpath!!
+        // Convert JSONPath to K6 json() selector
+        // K6 json() uses dot notation: $.data.token → 'data.token'
+        val k6Path = jsonPath
+            .removePrefix("$.")
+            .removePrefix("$")
+            .replace(Regex("\\[([0-9]+)]"), ".$1") // [0] → .0
+
+        if (ext.matchNumber > 1) {
+            builder.comment("JSONPath: $jsonPath (match #${ext.matchNumber})")
+            val tmp = "${varName}_$responseVar"
+            builder.line("let ${tmp}Array = $responseVar.json('$k6Path');")
+            builder.line("ctx.$varName = Array.isArray(${tmp}Array) && ${tmp}Array.length >= ${ext.matchNumber} ? ${tmp}Array[${ext.matchNumber - 1}] : $defaultExpr;")
+        } else {
+            builder.line("ctx.$varName = $responseVar.json('$k6Path') || $defaultExpr;")
+        }
+    }
+
+    private fun generateRegexp(
+        ext: Extractor,
+        varName: String,
+        responseVar: String,
+        defaultExpr: String,
+        builder: K6ScriptBuilder,
+        context: GeneratorContext,
+    ) {
+        val pattern = ext.regexp!!
+        builder.comment("Regex extraction: $pattern")
+
+        try {
+            // Validate regex by trying to compile it
+            Regex(pattern)
+
+            // Temp names include the response var: the same NeoLoad variable can be
+            // extracted from several requests in one scope (let redeclaration is illegal)
+            val tmp = "${varName}_$responseVar"
+            if (ext.matchNumber > 1) {
+                builder.line("let ${tmp}Matches = $responseVar.body.matchAll(/${escapeJsRegex(pattern)}/g);")
+                builder.line("let ${tmp}All = [...${tmp}Matches];")
+                builder.line("ctx.$varName = ${tmp}All.length >= ${ext.matchNumber} ? (${tmp}All[${ext.matchNumber - 1}][1] || ${tmp}All[${ext.matchNumber - 1}][0]) : $defaultExpr;")
+            } else {
+                builder.line("let ${tmp}Match = $responseVar.body.match(/${escapeJsRegex(pattern)}/);")
+                builder.line("ctx.$varName = ${tmp}Match ? (${tmp}Match[1] || ${tmp}Match[0]) : $defaultExpr;")
+            }
+        } catch (e: Exception) {
+            context.warnings.add("Extractor '${ext.name}': invalid regex pattern '$pattern'")
+            builder.comment("WARNING: Invalid regex pattern, using default")
+            builder.line("ctx.$varName = $defaultExpr;")
+        }
+    }
+
+    private fun generateXPath(
+        ext: Extractor,
+        varName: String,
+        responseVar: String,
+        defaultExpr: String,
+        builder: K6ScriptBuilder,
+        context: GeneratorContext,
+    ) {
+        // K6 has limited HTML parsing via k6/html module
+        context.imports.needHtmlParser()
+        context.warnings.add("Extractor '${ext.name}': XPath '${ext.xpath}' converted to k6/html selector (may need manual adjustment)")
+
+        builder.comment("XPath: ${ext.xpath} — converted to k6/html (may need manual adjustment)")
+        builder.line("try {")
+        builder.line("  let ${varName}Doc = parseHTML($responseVar.body);")
+        // Best-effort XPath to CSS selector conversion
+        val cssSelector = xpathToCssHint(ext.xpath!!)
+        builder.line("  ctx.$varName = ${varName}Doc.find('$cssSelector').first().text() || $defaultExpr;")
+        builder.line("} catch (e) {")
+        builder.line("  ctx.$varName = $defaultExpr;")
+        builder.line("}")
+    }
+
+    private fun generateHeader(
+        ext: Extractor,
+        varName: String,
+        responseVar: String,
+        defaultExpr: String,
+        builder: K6ScriptBuilder,
+    ) {
+        val headerName = ext.headerName!!
+        builder.line("ctx.$varName = $responseVar.headers['${headerName}'] || $defaultExpr;")
+    }
+
+    private fun generateCookie(
+        ext: Extractor,
+        varName: String,
+        responseVar: String,
+        defaultExpr: String,
+        builder: K6ScriptBuilder,
+        context: GeneratorContext,
+    ) {
+        val cookieName = ext.cookieName!!
+        builder.line("ctx.$varName = $responseVar.cookies && $responseVar.cookies['$cookieName'] ? $responseVar.cookies['$cookieName'][0].value : $defaultExpr;")
+    }
+
+    /**
+     * Best-effort conversion of simple XPath to CSS selector hints.
+     * This is not a full XPath parser — just handles common patterns.
+     */
+    private fun xpathToCssHint(xpath: String): String {
+        return xpath
+            .replace("//", " ")
+            .replace("/", " > ")
+            .replace(Regex("\\[@id='([^']+)']"), "#$1")
+            .replace(Regex("\\[@class='([^']+)']"), ".$1")
+            .replace(Regex("\\[@([^=]+)='([^']+)']"), "[$1='$2']")
+            .replace(Regex("\\[([0-9]+)]")) { ":nth-child(${it.groupValues[1]})" }
+            .trim()
+            .ifEmpty { "*" }
+    }
+
+    private fun escapeJs(s: String): String = s
+        .replace("\\", "\\\\")
+        .replace("'", "\\'")
+
+    private fun escapeJsRegex(s: String): String = s
+        .replace("/", "\\/")
+}

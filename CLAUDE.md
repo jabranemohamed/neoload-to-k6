@@ -1,0 +1,388 @@
+# NeoLoad Plugins — Guide complet
+
+## Vue d'ensemble
+
+Ce projet contient **2 plugins NeoLoad** intégrés dans l'interface graphique via un Java Agent :
+
+1. **Export vers K6** — Convertit les Parcours Utilisateur NeoLoad en scripts K6
+2. **Analyse des résultats avec IA** — Analyse les résultats de test via Ollama (local) ou Claude API
+
+---
+
+## Architecture
+
+```
+neoload-to-k6/
+├── neoload-k6-core/            # Moteur de conversion NeoLoad → K6 (Kotlin)
+├── neoload-k6-cli/             # CLI standalone (fat JAR)
+├── neoload-k6-gui/             # Plugin GUI NeoLoad (Java Agent Swing)
+├── neoload-k6-action/          # Custom Action NeoLoad (palette d'actions)
+├── neoload-results-analyzer/   # Analyse des résultats avec LLM
+└── example/                    # Projet NeoLoad de démonstration
+```
+
+### Modules
+
+| Module | Rôle | Langage |
+|---|---|---|
+| `neoload-k6-core` | Parsing XML/YAML NeoLoad + génération K6 | Kotlin |
+| `neoload-k6-cli` | Interface ligne de commande | Kotlin |
+| `neoload-k6-gui` | Injection GUI dans NeoLoad (menus + dialogs) | Java |
+| `neoload-k6-action` | Custom Action pour la palette NeoLoad | Java |
+| `neoload-results-analyzer` | Parsing HTML résultats + appel LLM + serveur web | Java |
+
+---
+
+## Prérequis
+
+- **JDK 21** (NeoLoad 2025.x)
+- **NeoLoad 2025.3** installé dans `~/Applications/NeoLoad 2025.3/`
+- **Gradle 8.10** (wrapper inclus dans le projet)
+- **k6 v2.1+** pour exécuter les scripts générés
+- **xk6-kafka v2.1.0** si les parcours contiennent des actions Kafka (binaire k6 custom, voir section Kafka)
+- **Ollama** (optionnel, pour l'analyse IA locale gratuite)
+
+---
+
+## Build
+
+```bash
+cd neoload-to-k6
+
+# Build complet (tous les modules)
+JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
+  ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
+  build
+
+# Build uniquement le plugin GUI (le plus courant)
+JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
+  ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
+  :neoload-k6-gui:shadowJar
+
+# Build le CLI
+JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
+  ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
+  :neoload-k6-cli:shadowJar
+```
+
+### Artefacts produits
+
+| Artefact | Chemin |
+|---|---|
+| Plugin GUI (pour NeoLoad) | `neoload-k6-gui/build/libs/neoload-k6-gui-1.0.0.jar` |
+| CLI standalone | `neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar` |
+| Custom Action | `neoload-k6-action/build/libs/neoload-k6-action-1.0.0-all.jar` |
+
+---
+
+## Installation dans NeoLoad
+
+### 1. Copier le JAR
+
+```bash
+cp neoload-k6-gui/build/libs/neoload-k6-gui-1.0.0.jar \
+   ~/Applications/NeoLoad\ 2025.3/extlib/neoload-k6-gui.jar
+```
+
+### 2. Ajouter le Java Agent
+
+Éditer `~/Applications/NeoLoad 2025.3/bin/NeoLoadGUI.vmoptions` et ajouter à la fin :
+
+```
+-javaagent:/Users/ONSHENI/Applications/NeoLoad 2025.3/extlib/neoload-k6-gui.jar
+```
+
+### 3. Redémarrer NeoLoad
+
+Fermer complètement NeoLoad et le relancer. Deux nouvelles entrées apparaissent dans le menu **Outils** :
+- **Exporter vers K6...**
+- **Analyser les résultats avec Claude...**
+
+### Vérification
+
+Consulter le log du plugin :
+```bash
+cat ~/.neotys/neoload-k6-plugin.log
+```
+
+Vous devez voir :
+```
+[NeoLoad-K6] Agent premain() called. Starting injection thread...
+[NeoLoad-K6] ✅ Injection successful on attempt X
+```
+
+---
+
+## Plugin 1 : Export vers K6
+
+### Depuis la GUI NeoLoad
+
+1. **Outils → "Exporter vers K6..."** ou **clic droit sur un User Path**
+2. Le projet est auto-détecté
+3. Sélectionner un parcours ou laisser vide pour tout exporter
+4. Cliquer **Exporter**
+
+### Depuis le CLI
+
+```bash
+# Exporter un seul parcours
+java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
+  --project /chemin/projet/neoload \
+  --output ./k6-export \
+  --user-path "TR01_BP001_GDD_PFO_MES_FINAL"
+
+# Exporter tous les parcours
+java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
+  --project /chemin/projet/neoload \
+  --output ./k6-export
+
+# Options
+  --verbose           Afficher les warnings détaillés
+  --scenario NAME     Utiliser un scénario spécifique pour les options K6
+  --base-url URL      Forcer une base URL
+  --no-helpers        Ne pas générer le module helpers.js
+  --no-readme         Ne pas générer le README
+```
+
+### Formats NeoLoad supportés
+
+| Format | Détection | Fichiers lus |
+|---|---|---|
+| **Natif GUI** (.nlp + config.zip) | `config.zip` présent | `repository.xml` dans le ZIP |
+| **YAML as-code** | Fichiers `.yaml`/`.yml` | Tous les YAML du répertoire |
+
+### Ce qui est converti
+
+| NeoLoad | K6 |
+|---|---|
+| User Path `init` | `setup()` |
+| User Path `actions` | `default function()` |
+| User Path `end` | `teardown()` |
+| Transaction / Container | `group('name', () => { ... })` |
+| HTTP Request | `http.get()` / `http.post()` / `http.request()` |
+| Headers | `COMMON_HEADERS` + `Object.assign()` |
+| Extracteur JSONPath | `response.json('path')` |
+| Extracteur Regexp | `response.body.match(/pattern/)` |
+| Extracteur XPath | TODO commenté + `k6/html` |
+| Assertion contains | `check(res, { 'name': r => r.body.includes('x') })` |
+| Assertion status | `check(res, { 'name': r => r.status === 200 })` |
+| Delay / Think time | `sleep(seconds)` |
+| Variable constante | `const VAR = __ENV.VAR \|\| 'default'` |
+| Variable fichier CSV | `SharedArray` + parsing CSV |
+| Variable compteur | Closure avec incrément |
+| Variable random | `Math.random()` |
+| Variable JavaScript | Inline converti (`context.variableManager` → `ctx.`) |
+| Variable date courante | Fonction JS avec `Date` |
+| Loop | `for (let i = 0; i < count; i++)` |
+| While | `while (condition)` + compteur de sécurité |
+| If/Then/Else | `if/else` |
+| Switch | `switch/case` |
+| GoToNext | `return;` |
+| Fork (parallèle) | Séquentiel (K6 n'a pas de threads) |
+| Kafka (KafkaSendAction) | Code exécutable `xk6-kafka` v2.1.0 : `Producer` + `produce()` (import `k6/x/kafka`) |
+| Custom Action | Commenté avec warning |
+| Server | `const BASE_URL_* = __ENV.BASE_URL_* \|\| 'https://...'` |
+| Scénario constant | `executor: 'constant-vus'` |
+| Scénario rampup | `executor: 'ramping-vus'` |
+| SLA Profile | `options.thresholds` |
+
+### Optimisations appliquées
+
+1. **BASE_URL constants** — Les URLs de serveurs sont extraites en constantes avec override `__ENV`
+2. **COMMON_HEADERS** — Les headers répétés dans >50% des requêtes sont extraits dans un objet partagé
+3. **Filtrage des variables** — Seules les variables réellement référencées par le parcours sont incluses
+4. **Conversion JS NeoLoad** — `context.variableManager.getValue/setValue` → `ctx.varName`
+5. **Fichiers JS externes** — Les scripts JS (`scripts/jsAction_*.js`) sont lus et convertis
+
+### Sortie générée
+
+```
+k6-export/
+├── scripts/
+│   └── tr01-bp001-gdd-pfo-mes-final.js   # Script K6 principal
+├── lib/
+│   └── helpers.js                          # Fonctions utilitaires
+├── data/                                   # Fichiers CSV référencés
+├── README.md                               # Instructions d'exécution
+└── conversion-report.json                  # Rapport de conversion
+```
+
+### Exécuter un script K6 généré
+
+Les scripts générés ciblent **k6 v2.1**.
+
+```bash
+# Run basique
+k6 run k6-export/scripts/tr01-bp001-gdd-pfo-mes-final.js
+
+# Avec variables d'environnement
+k6 run \
+  --env BASE_URL_H2_PORTAILFOURNISSEUR_GRDF_NET=https://h2-portailfournisseur.grdf.net \
+  k6-export/scripts/tr01-bp001-gdd-pfo-mes-final.js
+
+# Avec debug HTTP
+k6 run --http-debug=full k6-export/scripts/tr01-bp001-gdd-pfo-mes-final.js
+```
+
+### Scripts avec Kafka (xk6-kafka v2.1.0)
+
+Les actions `KafkaSendAction` sont converties en code exécutable (`Producer` déclaré au scope module,
+`produce()` dans le parcours, `close()` dans `teardown()`). Ces scripts nécessitent un binaire k6
+buildé avec l'extension :
+
+```bash
+# Installer xk6 (nécessite Go)
+go install go.k6.io/xk6/cmd/xk6@latest
+
+# Builder k6 avec xk6-kafka v2.1.0 (CGO requis par confluent-kafka-go)
+CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0
+
+# Exécuter avec le binaire buildé (./k6)
+./k6 run --env KAFKA_BROKERS=broker1:9092,broker2:9092 k6-export/scripts/mon-parcours.js
+```
+
+Les brokers sont surchargeables via `__ENV.KAFKA_BROKERS` (liste séparée par des virgules).
+
+---
+
+## Plugin 2 : Analyse des résultats avec IA
+
+### Ollama (local, gratuit) — Recommandé
+
+#### Installation d'Ollama
+
+```bash
+# macOS
+/usr/local/bin/brew install ollama
+
+# Démarrer le serveur
+ollama serve
+
+# Télécharger un modèle (au choix)
+ollama pull llama3.2:3b       # Léger, 2 GB, rapide
+ollama pull mistral:7b        # Bon équilibre qualité/taille, 4 GB
+ollama pull llama3.1:8b       # Meilleure qualité, 5 GB
+ollama pull codestral:22b     # Excellent pour l'analyse technique, 12 GB
+```
+
+#### Vérifier qu'Ollama fonctionne
+
+```bash
+# Lister les modèles
+ollama list
+
+# Tester
+curl http://127.0.0.1:11434/api/tags
+```
+
+#### Utilisation dans NeoLoad
+
+1. Lancer `ollama serve` (s'il ne tourne pas déjà)
+2. **Outils → "Analyser les résultats avec Claude..."**
+3. Sélectionner un résultat de test (dropdown)
+4. Moteur IA : **Ollama (local, gratuit)**
+5. Choisir le modèle dans le dropdown (auto-détecté)
+6. Cliquer **"Lancer l'analyse"**
+7. Une page web s'ouvre sur `http://localhost:8686`
+8. Cliquer sur un bouton d'analyse :
+   - 📊 **Analyse de Performance** — goulots, requêtes lentes, recommandations
+   - 🏢 **Rapport Exécutif** — GO/NO-GO, SLA, risques
+   - 🔄 **Comparer les Runs** — régressions, améliorations
+
+### Claude API (payant) — Alternative
+
+Si vous avez des crédits Anthropic :
+1. Moteur IA : **Claude API (payant)**
+2. Entrer votre clé API (commence par `sk-ant-...`)
+3. Ou définir `ANTHROPIC_API_KEY` comme variable d'environnement
+
+### Format des résultats NeoLoad
+
+Le plugin lit les rapports HTML dans `results/result_<uuid>/summary/index_files/` :
+- `summary.html` — métriques globales (requêtes, erreurs, throughput, temps de réponse)
+- `transactions.html` — stats par transaction (Min, Avg, Max, P50, P95, P99, StdDev)
+- `pages.html` — temps de chargement des pages
+- `settings.html` — contexte d'exécution
+
+**Important** : Seuls les résultats avec des rapports HTML générés sont listés.
+
+---
+
+## Développement
+
+### Structure du code source
+
+```
+neoload-k6-core/src/main/kotlin/com/neotys/k6/
+├── model/          # Data classes (UserPath, Request, Extractor, Variable, etc.)
+├── parser/         # Parsing YAML NeoLoad
+│   └── xml/        # Parsing XML natif (repository.xml)
+├── transform/      # Résolution serveurs, variables, corrélations
+├── generator/      # Génération code K6 (RequestGenerator, ExtractorGenerator, etc.)
+├── converter/      # Pipeline de conversion + rapport
+└── output/         # Écriture fichiers (scripts, helpers, README)
+
+neoload-k6-gui/src/main/java/com/neotys/k6/gui/
+├── NeoLoadK6Agent.java         # Java Agent (premain)
+└── NeoLoadGuiInjector.java     # Injection Swing (menus, dialogs, tree popup)
+
+neoload-results-analyzer/src/main/java/com/neotys/k6/analyzer/
+├── ResultsData.java            # Modèle de données résultats
+├── NeoLoadResultsParser.java   # Parser HTML Jsoup
+├── ClaudeAnalyzer.java         # Appel LLM (Ollama ou Claude API)
+├── LocalWebServer.java         # Serveur HTTP JDK
+└── AnalyzerLauncher.java       # Orchestrateur
+```
+
+### Tests
+
+```bash
+# Lancer tous les tests
+JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
+  ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
+  :neoload-k6-core:test
+
+# 17 tests couvrent : parsers, générateurs, pipeline complet, filtrage
+```
+
+### Ajouter un nouveau type d'extracteur
+
+1. Ajouter le type dans `model/Extractor.kt` → `ExtractionStrategy`
+2. Implémenter dans `generator/ExtractorGenerator.kt`
+3. Parser depuis XML dans `parser/xml/NeoLoadXmlParser.kt`
+
+### Ajouter un nouveau protocole (WebSocket, gRPC, etc.)
+
+1. Implémenter l'interface `generator/ProtocolGenerator.kt`
+2. Enregistrer via `META-INF/services/com.neotys.k6.generator.ProtocolGenerator`
+
+---
+
+## Logs et debug
+
+```bash
+# Log du plugin NeoLoad
+cat ~/.neotys/neoload-k6-plugin.log
+
+# Log NeoLoad
+cat ~/.neotys/neoload/v2025.3/logs/neoload-out.log
+
+# Tester le parser sur un projet
+java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
+  --project /chemin/projet --output /tmp/test --verbose
+```
+
+---
+
+## Limites connues
+
+| Limitation | Détail |
+|---|---|
+| **Clic droit User Path** | Fonctionne via AWTEventListener (ajout au popup natif NeoLoad) |
+| **XPath extractors** | K6 n'a pas de support XPath natif → TODO commenté |
+| **NeoLoad JS runtime** | Le JS NeoLoad utilise `context.variableManager` — converti automatiquement mais revue manuelle recommandée |
+| **Variables fichier (changePolicy)** | Le `changePolicy` NeoLoad n'a pas d'équivalent exact en K6 |
+| **Protocoles non-HTTP** | SAP, Citrix → signalés comme non convertibles |
+| **Kafka** | Converti en code xk6-kafka v2.1.0 — nécessite un binaire k6 buildé avec `CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0` (le k6 standard ne connaît pas `k6/x/kafka`) |
+| **Résultats .db** | Format binaire propriétaire NeoLoad, non lisible directement → on utilise les rapports HTML |
+| **Ollama** | Doit être lancé avant (`ollama serve`), modèle 3b limité en qualité d'analyse |
