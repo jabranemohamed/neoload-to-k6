@@ -1,0 +1,212 @@
+# NeoLoad → k6
+
+Convertit un projet **NeoLoad** (parcours utilisateur, scénarios, actions Kafka et SQL) en scripts **k6**, et le montre **en direct dans l'interface NeoLoad** : des onglets « K6 » s'ajoutent aux vues Design et Runtime, l'arbre NeoLoad et le code k6 se répondent par surlignage, et chaque variable qui ne serait pas extraite est signalée en rouge.
+
+Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyseur de résultats NeoLoad par LLM** (Ollama en local ou Claude API).
+
+> Vérifié avec NeoLoad 2025.3 / 2026.2, k6 2.3, xk6-kafka 2.1.0 et xk6-sql, sur un projet réel de 51 parcours et 1 900 requêtes.
+
+## Sommaire
+
+- [Aperçu](#aperçu)
+- [Installation](#installation)
+- [Onglets K6 dans NeoLoad](#onglets-k6-dans-neoload)
+- [Export en ligne de commande](#export-en-ligne-de-commande)
+- [Ce qui est converti](#ce-qui-est-converti)
+- [Kafka et SQL](#kafka-et-sql)
+- [Audit des variables et remarques en rouge](#audit-des-variables-et-remarques-en-rouge)
+- [Analyse des résultats avec un LLM](#analyse-des-résultats-avec-un-llm)
+- [Projet de démonstration](#projet-de-démonstration)
+- [Développement](#développement)
+- [Limites connues](#limites-connues)
+
+## Aperçu
+
+**Design → K6** : le parcours choisi est converti en mémoire ; cliquer une transaction surligne son `group`, cliquer une requête surligne son appel `http.*` avec ses extracteurs. La sélection faite dans l'arbre NeoLoad est reprise.
+
+![Onglet K6](docs/images/onglet-k6.png)
+
+**Design → K6 Kafka** : seuls les parcours publiant sur Kafka sont listés ; la configuration (brokers, SASL, TLS, schema registry, producteurs) est teintée en vert, les identifiants à fournir au lancement en ambre.
+
+![Onglet K6 Kafka](docs/images/onglet-k6-kafka.png)
+
+**Design → K6 SQL** : parcours utilisant les actions avancées SQL, convertis en xk6-sql, avec la commande `xk6 build` à utiliser.
+
+![Onglet K6 SQL](docs/images/onglet-k6-sql.png)
+
+**Runtime → K6** : le scénario NeoLoad (populations, durée, montée en charge, pics, délais) devient un fichier de scénario k6 exécutable, avec un scénario k6 par population.
+
+![Onglet Runtime K6](docs/images/onglet-runtime-k6.png)
+
+## Installation
+
+### Prérequis
+
+| Outil | Rôle |
+|---|---|
+| JDK 21 | build et exécution des plugins |
+| NeoLoad 2025.3 ou 2026.x | hôte des onglets K6 |
+| k6 ≥ 2.3 | exécution des scripts générés |
+| Go + xk6 | uniquement pour Kafka (`xk6-kafka`) ; k6 télécharge xk6-sql tout seul |
+| Ollama (optionnel) | analyse des résultats en local |
+
+### Build
+
+```bash
+JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
+  ./gradlew -Dorg.gradle.java.home=$JAVA_HOME :neoload-k6-gui:shadowJar :neoload-k6-cli:shadowJar
+```
+
+| Artefact | Chemin |
+|---|---|
+| Plugin NeoLoad (Java Agent) | `neoload-k6-gui/build/libs/neoload-k6-gui-1.0.0.jar` |
+| CLI | `neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar` |
+
+### Installer le plugin dans NeoLoad
+
+1. Copier le JAR dans `extlib/` de NeoLoad :
+   ```bash
+   cp neoload-k6-gui/build/libs/neoload-k6-gui-1.0.0.jar "/Applications/NeoLoad 2026.2/extlib/neoload-k6-gui.jar"
+   ```
+2. Ajouter à la fin de `<NeoLoad>/bin/NeoLoadGUI.vmoptions` (chemin absolu) :
+   ```
+   -javaagent:/Applications/NeoLoad 2026.2/extlib/neoload-k6-gui.jar
+   ```
+3. Redémarrer NeoLoad. Les onglets **K6**, **K6 Kafka**, **K6 SQL** apparaissent dans Design après « Monitors & Connectors », un onglet **K6** dans Runtime après « Runtime Users », et le menu **Outils** gagne « Exporter vers K6… » et « Analyser les résultats avec Claude… ».
+
+Le journal du plugin est dans `~/.neotys/neoload-k6-plugin.log`.
+
+## Onglets K6 dans NeoLoad
+
+- Le projet est lu sur disque : enregistrer dans NeoLoad (⌘S) rafraîchit l'aperçu ; **Actualiser** force la relecture.
+- **Exporter…** ouvre le dialogue d'export classique, **Copier** et **Enregistrer…** sortent le script affiché.
+- L'arbre de gauche reprend Init / Actions / End, transactions, pages, requêtes, délais, boucles, conditions, scripts JS, actions Kafka et SQL, avec les numéros de lignes k6 ; cliquer dans le code sélectionne l'élément correspondant.
+- La zone « Avertissements de conversion » ne montre que ce qui concerne le parcours affiché.
+- Dans Runtime, sélectionner un scénario ou une population dans NeoLoad sélectionne le bloc k6 correspondant ; chaque population est teintée dans le code.
+
+## Export en ligne de commande
+
+```bash
+# Tout le projet
+java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
+  --project /chemin/MonProjet --output ./k6-export
+
+# Un seul parcours, avec le détail des avertissements
+java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
+  --project /chemin/MonProjet --output ./k6-export \
+  --user-path "Parcours_Commande_Pizza" --verbose
+```
+
+Formats acceptés : projet natif (`.nlp` + `config.zip`) et projet « as-code » YAML.
+
+```
+k6-export/
+├── scripts/<parcours>.js      # un script par parcours utilisateur
+├── scenarios/<scenario>.js    # options k6 + exec par population (importe les scripts)
+├── lib/helpers.js
+├── data/                      # CSV des variables fichier
+├── README.md                  # comment lancer, variables d'environnement
+└── conversion-report.json     # statistiques, avertissements, erreurs
+```
+
+```bash
+k6 run k6-export/scripts/parcours-commande-pizza.js
+k6 run k6-export/scenarios/all-scenarios.js
+```
+
+Le rapport console commence par la section « Errors: variables not extracted / not resolved » si des références ne peuvent pas être converties.
+
+## Ce qui est converti
+
+| NeoLoad | k6 |
+|---|---|
+| Init / Actions / End | `setup()` / `default function` / `teardown()` |
+| Transaction, page | `group(...)` |
+| Requête HTTP, SOAP | `http.get/post/request`, en-têtes communs factorisés, `BASE_URL` surchargeable par `__ENV` |
+| Extracteur regexp / JSONPath / XPath | `body.match(...)`, `res.json(...)`, `k6/html` ; occurrence n, aléatoire |
+| Assertions | `check(...)` |
+| Délai, think time | `sleep(...)` |
+| Boucle, while, if, switch, GoToNext, fork | `for`, `while` sécurisé, `if/else`, `switch`, `return`, séquentiel |
+| Variables constante, compteur, aléatoire, date, JavaScript | constantes et fonctions JS |
+| Variable fichier CSV, variable liste | `SharedArray` + `get_<var>()` (ligne partagée entre VU comme NeoLoad) |
+| Script JavaScript NeoLoad | inline, `getValue`/`setValue` traduits, `logger` → `console` |
+| Élément désactivé | ignoré, compté dans les avertissements |
+| Population d'un scénario | un scénario k6 avec `exec`, `executor`, `startTime`, `gracefulStop` |
+| Charge constante / par itération / sans limite | `constant-vus`, `per-vu-iterations`, durée `DURATION` surchargeable |
+| Ramp-up, pics, charge personnalisée | `ramping-vus` avec `stages` calculées |
+| Kafka (`KafkaSendAction`) | `Producer.produce()` xk6-kafka avec SASL/TLS, headers, Avro via schema registry |
+| SQL Connection / SQL / SQL Disconnection | `sql.open()`, `db.exec()`, `db.query()` xk6-sql, métriques `sql_duration` / `sql_errors` |
+
+Les mots de passe ne sont **jamais copiés** dans les scripts : ils se passent par variables d'environnement (`KAFKA_SASL_PASSWORD`, `SCHEMA_REGISTRY_PASSWORD`, `DB_<CONNEXION>_PASSWORD`).
+
+## Kafka et SQL
+
+```bash
+# Kafka : binaire k6 construit avec xk6-kafka (CGO requis)
+go install go.k6.io/xk6/cmd/xk6@latest
+CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0
+./k6 run --env KAFKA_BROKERS=broker:9093 --env KAFKA_SASL_PASSWORD=... scripts/mon-parcours.js
+
+# SQL : k6 ≥ 1.x provisionne xk6-sql et le driver automatiquement
+k6 run --env DB_MAC_PASSWORD=... scripts/mon-parcours.js
+# ou un binaire explicite
+xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6-sql-driver-postgres@latest
+```
+
+Les résultats d'une requête SQL sont exposés à la manière de NeoLoad : `${nom}`, `${nom_colonne}`, `${nom_colonne_2}`, `${nom_colonne_count}`.
+
+## Audit des variables et remarques en rouge
+
+À chaque conversion, les références `${x}` sont vérifiées : variable du projet, extracteur d'une requête, variable posée par un script JS, résultat SQL. Une référence que rien ne définit dans le parcours, ou un extracteur sans expression exploitable, devient une **erreur** :
+
+- l'élément est en rouge dans l'arbre, avec ✖ et le nom de la variable ;
+- ses lignes de code portent une bande rouge, le message en infobulle ;
+- la zone d'avertissements commence par « ERREURS (N) » et la barre d'état passe en rouge ;
+- le message indique les autres parcours qui extraient bien cette variable (extracteur oublié ?).
+
+Le script reste exécutable : la référence devient `__ENV.X || 'x'`. En CLI, les erreurs sont listées en tête du rapport et dans `conversion-report.json`.
+
+## Analyse des résultats avec un LLM
+
+Menu **Outils → Analyser les résultats avec Claude…** : choisir un résultat de test (avec rapports HTML), le moteur (Ollama local ou Claude API), puis lancer. Une page web s'ouvre sur `http://localhost:8686` avec trois analyses : performance (goulots, requêtes lentes), rapport exécutif (GO / NO-GO, SLA), comparaison de deux runs.
+
+```bash
+brew install ollama && ollama serve
+ollama pull llama3.1:8b
+```
+
+## Projet de démonstration
+
+[`example/neoload-native-project/K6_Demo`](example/neoload-native-project/README.md) s'ouvre tel quel dans NeoLoad et cible l'API publique QuickPizza. Il contient trois parcours (HTTP, Kafka en SASL_SSL, SQL PostgreSQL) et deux scénarios (charge constante ; ramp-up, pics et itérations), de quoi essayer chaque onglet.
+
+```bash
+java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
+  --project example/neoload-native-project/K6_Demo --output /tmp/k6-demo
+k6 run /tmp/k6-demo/scripts/parcours-commande-pizza.js
+```
+
+## Développement
+
+```
+neoload-k6-core/        moteur de conversion (Kotlin) : parsers XML/YAML, générateurs, source map, LiveConverter
+neoload-k6-cli/         ligne de commande
+neoload-k6-gui/         plugin NeoLoad : Java Agent, injection Swing, onglets K6 et Runtime
+neoload-k6-action/      Custom Action NeoLoad
+neoload-results-analyzer/  analyse des résultats (Jsoup + LLM + serveur HTTP)
+example/                projets de démonstration
+```
+
+```bash
+JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
+  ./gradlew -Dorg.gradle.java.home=$JAVA_HOME :neoload-k6-core:test
+```
+
+Le plugin lit un canal de debug (`~/.neotys/neoload-k6-cmd.request`) pour piloter les onglets et prendre des captures sans toucher l'écran ; le détail des commandes, des mécanismes internes et des conventions est dans [CLAUDE.md](CLAUDE.md).
+
+## Limites connues
+
+- Kafka : seul l'envoi est converti ; le binaire xk6-kafka doit être construit à la main et le truststore JKS exporté en PEM.
+- SQL : `autoCommit=false` et `batchSize` n'ont pas d'équivalent ; Oracle et DB2 n'ont pas de driver xk6-sql officiel.
+- Les scripts JavaScript NeoLoad sont traduits mais à relire : le runtime k6 n'offre pas toutes les API de NeoLoad.
+- Les profils SLA ne sont pas lus au format natif.
+- Les onglets lisent le projet sur disque : les modifications non enregistrées n'apparaissent qu'après ⌘S.
