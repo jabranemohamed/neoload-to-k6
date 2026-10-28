@@ -82,7 +82,7 @@ Le journal du plugin est dans `~/.neotys/neoload-k6-plugin.log`.
 - **Exporter…** ouvre le dialogue d'export classique, **Copier** et **Enregistrer…** sortent le script affiché.
 - L'arbre de gauche reprend Init / Actions / End, transactions, pages, requêtes, délais, boucles, conditions, scripts JS, actions Kafka et SQL, avec les numéros de lignes k6 ; cliquer dans le code sélectionne l'élément correspondant.
 - La zone « Avertissements de conversion » ne montre que ce qui concerne le parcours affiché.
-- Dans Runtime, sélectionner un scénario ou une population dans NeoLoad sélectionne le bloc k6 correspondant ; chaque population est teintée dans le code.
+- Dans Runtime, sélectionner un scénario ou une population dans NeoLoad sélectionne le bloc k6 correspondant ; chaque population est teintée dans le code, et le panneau « Explication k6 » décrit le concept surligné (executor, stages, durée, délais, exec, setup/teardown…) avec des liens vers la documentation k6.
 
 ## Export en ligne de commande
 

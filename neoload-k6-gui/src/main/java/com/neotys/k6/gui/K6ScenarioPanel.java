@@ -49,6 +49,8 @@ class K6ScenarioPanel extends JPanel {
     private JScrollPane treeScroll;
     private final JsCodeView code = new JsCodeView();
     private final JTextArea warningsArea = new JTextArea();
+    /** Generic explanation of the selected element's k6 concept, with documentation links. */
+    private final JEditorPane docPane = new JEditorPane();
     private final javax.swing.Timer watchTimer;
 
     K6ScenarioPanel() {
@@ -100,8 +102,9 @@ class K6ScenarioPanel extends JPanel {
         tree.setRowHeight(0);
         tree.getSelectionModel().setSelectionMode(TreeSelectionModel.SINGLE_TREE_SELECTION);
         tree.addTreeSelectionListener(e -> {
-            if (syncing) return;
             SourceNode node = nodeAt(e.getNewLeadSelectionPath());
+            explain(node);
+            if (syncing) return;
             if (node != null) code.highlightLines(node.getStartLine(), node.getEndLine());
             else code.clearHighlight();
         });
@@ -119,8 +122,28 @@ class K6ScenarioPanel extends JPanel {
         warningsArea.setWrapStyleWord(true);
         JScrollPane warnScroll = new JScrollPane(warningsArea);
         warnScroll.setBorder(BorderFactory.createEmptyBorder());
-        JSplitPane codeSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, titled("Fichier de scénario k6 (scenarios/…)", code), titled("Avertissements de conversion", warnScroll));
-        codeSplit.setResizeWeight(0.85);
+
+        docPane.setContentType("text/html");
+        docPane.setEditable(false);
+        docPane.setBackground(new Color(243, 247, 252));
+        docPane.putClientProperty(JEditorPane.HONOR_DISPLAY_PROPERTIES, Boolean.TRUE);
+        docPane.addHyperlinkListener(ev -> {
+            if (ev.getEventType() != javax.swing.event.HyperlinkEvent.EventType.ACTIVATED || ev.getURL() == null) return;
+            try {
+                Desktop.getDesktop().browse(ev.getURL().toURI());
+            } catch (Exception ex) {
+                setStatus("Impossible d'ouvrir " + ev.getURL() + " : " + ex.getMessage(), true);
+            }
+        });
+        docPane.setText(K6Docs.toHtml(K6Docs.defaultEntry()));
+        JScrollPane docScroll = new JScrollPane(docPane);
+        docScroll.setBorder(BorderFactory.createEmptyBorder());
+        JSplitPane bottomSplit = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT,
+                titled("Explication k6 de l'élément surligné", docScroll), titled("Avertissements de conversion", warnScroll));
+        bottomSplit.setResizeWeight(0.6);
+        bottomSplit.setBorder(BorderFactory.createEmptyBorder());
+        JSplitPane codeSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, titled("Fichier de scénario k6 (scenarios/…)", code), bottomSplit);
+        codeSplit.setResizeWeight(0.78);
         codeSplit.setOneTouchExpandable(true);
         codeSplit.setBorder(BorderFactory.createEmptyBorder());
 
@@ -363,6 +386,30 @@ class K6ScenarioPanel extends JPanel {
         } finally {
             syncing = false;
         }
+        explain(null);
+    }
+
+    /** Shows the generic k6 explanation of [node] (or the default one) in the documentation pane. */
+    private void explain(SourceNode node) {
+        K6Docs.Entry entry = node == null ? K6Docs.defaultEntry() : K6Docs.explain(node, executorOf(node));
+        docPane.setText(K6Docs.toHtml(entry));
+        docPane.setCaretPosition(0);
+    }
+
+    /** The executor of the population enclosing [node] (or [node] itself), read in the generated code. */
+    private String executorOf(SourceNode node) {
+        LiveConverter.LiveScenario script = current;
+        if (script == null) return null;
+        SourceNode pop = node;
+        while (pop != null && !"population".equals(pop.getKind())) pop = pop.getParent();
+        if (pop == null) return null;
+        String[] lines = script.getContent().split("\n", -1);
+        java.util.regex.Pattern p = java.util.regex.Pattern.compile("executor:\\s*'([a-z-]+)'");
+        for (int i = pop.getStartLine() - 1; i < Math.min(pop.getEndLine(), lines.length); i++) {
+            java.util.regex.Matcher m = p.matcher(lines[i]);
+            if (m.find()) return m.group(1);
+        }
+        return null;
     }
 
     private static DefaultMutableTreeNode toTreeNode(SourceNode n) {

@@ -605,6 +605,14 @@ final class K6DesignTabInjector {
             BufferedImage img = new BufferedImage(Math.max(1, frame.getWidth()), Math.max(1, frame.getHeight()), BufferedImage.TYPE_INT_RGB);
             Graphics2D g = img.createGraphics();
             frame.paint(g);
+            // Dialogs (migration prompts, errors...) are separate windows: composite the visible ones
+            for (Window w : Window.getWindows()) {
+                if (w == frame || !w.isShowing() || !(w instanceof Dialog)) continue;
+                Graphics2D gw = (Graphics2D) g.create(w.getX() - frame.getX(), w.getY() - frame.getY(), w.getWidth(), w.getHeight());
+                w.paint(gw);
+                gw.dispose();
+                NeoLoadK6Agent.log("K6 tab: capture includes dialog '" + ((Dialog) w).getTitle() + "'");
+            }
             g.dispose();
             File out = new File(System.getProperty("user.home"), ".neotys/neoload-k6-capture.png");
             javax.imageio.ImageIO.write(img, "png", out);

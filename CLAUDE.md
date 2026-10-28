@@ -205,7 +205,11 @@ La vue **Runtime** reçoit aussi un onglet **K6**, après **Runtime Users** (`K6
 
 L'arbre de gauche reprend le scénario : populations (charge, durée, délais de démarrage/arrêt), imports,
 fonctions, cycle de vie ; cliquer une population ou une politique surligne ses lignes, chaque bloc de
-population est teinté. La sélection d'une population dans la table **Populations** de NeoLoad (ou d'un
+population est teinté. Le panneau **« Explication k6 de l'élément surligné »** (`K6Docs`) décrit en termes
+génériques le concept k6 du nœud sélectionné (scénario, `options`, executor `constant-vus` / `ramping-vus` /
+`per-vu-iterations` et ses stages, `duration`/`iterations`, `startTime`/`gracefulStop`, `exec`,
+`setup()`/`teardown()`, thresholds) avec des liens cliquables vers la documentation k6 ; l'executor est lu
+dans le code généré de la population englobante. La sélection d'une population dans la table **Populations** de NeoLoad (ou d'un
 scénario dans la liste) est reprise dans l'onglet.
 
 #### Canal de debug (sans piloter l'écran)
@@ -223,7 +227,7 @@ tab-runtime                           # sélectionne l'onglet K6 de la vue Runti
 rtscenario Scenario_Charge            # sélectionne un scénario dans la liste NeoLoad de la vue Runtime
 rtpop Pop_Clients                     # sélectionne une population dans la table NeoLoad de la vue Runtime
 rtselect Pop_Clients|Charge constante # sélectionne un nœud de l'arbre de l'onglet K6 Runtime
-capture                               # écrit ~/.neotys/neoload-k6-capture.png (rendu de la fenêtre)
+capture                               # écrit ~/.neotys/neoload-k6-capture.png (fenêtre + boîtes de dialogue ouvertes)
 ```
 
 Exemple de vérification complète :
