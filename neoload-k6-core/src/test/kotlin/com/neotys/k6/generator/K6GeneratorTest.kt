@@ -80,7 +80,7 @@ class K6GeneratorTest {
         assertThat(result.content).contains(".json('access_token')")
         assertThat(result.content).contains("check(")
         assertThat(result.content).contains("r.status === 200")
-        assertThat(result.content).contains("r.body.includes('access_token')")
+        assertThat(result.content).contains("String(r.body || '').includes('access_token')")
     }
 
     @Test

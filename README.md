@@ -97,7 +97,7 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
   --user-path "Parcours_Commande_Pizza" --verbose
 ```
 
-Formats acceptés : projet natif (`.nlp` + `config.zip`) et projet « as-code » YAML.
+Formats acceptés : projet natif (`.nlp` + `config.zip`, ou `config/` et `repository.xml` des anciennes versions), projet en mode **collaboration** (dossier `team/` du team server / git, sans `config.zip`) et projet « as-code » YAML.
 
 ```
 k6-export/

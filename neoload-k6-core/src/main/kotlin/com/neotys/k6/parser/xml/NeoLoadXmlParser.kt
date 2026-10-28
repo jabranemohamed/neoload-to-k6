@@ -7,6 +7,7 @@ import com.neotys.k6.parser.ParserWarning
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.NodeList
+import java.nio.file.Files
 import java.nio.file.Path
 import java.util.zip.ZipFile
 import javax.xml.parsers.DocumentBuilderFactory
@@ -81,17 +82,102 @@ class NeoLoadXmlParser {
 
     // --- Document Loading ---
 
-    private fun loadDocument(projectDir: Path, ctx: ParserContext): Document? {
-        val configZip = projectDir.resolve("config.zip")
-        val repoXml = projectDir.resolve("repository.xml")
+    /**
+     * Where a NeoLoad project stores its configuration. All known layouts are tried, in order:
+     * the path declared in the .nlp (`project.config.path`, a ZIP or a directory), `config.zip`,
+     * the `config/` directory of older versions, `repository.xml` at the root, and the `team/`
+     * directory of the collaboration storage (team server / git).
+     */
+    internal sealed interface Storage {
+        data class Zip(val zip: Path) : Storage
+        /** A directory holding repository.xml (+ scenario.xml, settings.xml). */
+        data class Directory(val dir: Path) : Storage
+        data class Team(val teamDir: Path) : Storage
+    }
 
-        return when {
-            configZip.exists() -> loadFromZip(configZip, ctx)
-            repoXml.exists() -> loadFromFile(repoXml, ctx)
-            else -> {
-                ctx.warn("No config.zip or repository.xml found in $projectDir")
+    internal fun detectStorage(projectDir: Path): Storage? {
+        // 1. Path declared in the .nlp descriptor
+        val declared = readNlpProperty(projectDir, "project.config.path")?.let { projectDir.resolve(it) }
+        if (declared != null && declared.exists()) {
+            if (Files.isRegularFile(declared) && declared.name.endsWith(".zip", ignoreCase = true)) return Storage.Zip(declared)
+            if (Files.isDirectory(declared) && declared.resolve("repository.xml").exists()) return Storage.Directory(declared)
+        }
+        // 2. Default native layouts
+        val configZip = projectDir.resolve("config.zip")
+        if (configZip.exists()) return Storage.Zip(configZip)
+        val configDir = projectDir.resolve("config")
+        if (Files.isDirectory(configDir) && configDir.resolve("repository.xml").exists()) return Storage.Directory(configDir)
+        if (projectDir.resolve("repository.xml").exists()) return Storage.Directory(projectDir)
+        // 3. Collaboration storage
+        val teamDir = projectDir.resolve("team")
+        if (Files.isDirectory(teamDir)) return Storage.Team(teamDir)
+        return null
+    }
+
+    private fun loadDocument(projectDir: Path, ctx: ParserContext): Document? {
+        return when (val storage = detectStorage(projectDir)) {
+            is Storage.Zip -> loadFromZip(storage.zip, ctx)
+            is Storage.Directory -> loadFromFile(storage.dir.resolve("repository.xml"), ctx)
+            is Storage.Team -> loadFromTeamDir(storage.teamDir, ctx)
+            null -> {
+                ctx.warn("No NeoLoad configuration found in $projectDir (config.zip, config/, repository.xml or team/)")
                 null
             }
+        }
+    }
+
+    /** Reads one property of the .nlp descriptor found in [projectDir], or null. */
+    private fun readNlpProperty(projectDir: Path, key: String): String? {
+        if (!Files.isDirectory(projectDir)) return null
+        val nlp = Files.list(projectDir).use { s -> s.filter { it.name.endsWith(".nlp", ignoreCase = true) }.findFirst().orElse(null) } ?: return null
+        return try {
+            Files.readAllLines(nlp).firstOrNull { it.trim().startsWith("$key=") }?.substringAfter('=')?.trim()?.ifEmpty { null }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Sub-folders of team/ that hold no User Path / variable / server / population elements. */
+    private val TEAM_SKIPPED_DIRS = setOf("%resources%", "project-settings", "monitoring-agents", "zones", "scenarios", "js-libraries")
+
+    /**
+     * Rebuilds a repository document from NeoLoad's collaboration storage: `team/` contains one
+     * XML fragment per element (vus/<path>.xml, vus/<path>/actions-container/<element>.xml,
+     * populations/, servers/, variables/...), using the same elements and uid references as
+     * repository.xml. Every fragment is parsed and appended under a single `<repository>` root.
+     */
+    private fun loadFromTeamDir(teamDir: Path, ctx: ParserContext): Document? {
+        return try {
+            val factory = DocumentBuilderFactory.newInstance()
+            factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+            factory.setFeature("http://xml.org/sax/features/validation", false)
+            val builder = factory.newDocumentBuilder()
+            val doc = builder.newDocument()
+            val root = doc.createElement("repository")
+            doc.appendChild(root)
+            var files = 0
+            Files.walk(teamDir).use { stream ->
+                stream.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".xml", ignoreCase = true) }
+                    .filter { path -> teamDir.relativize(path).none { it.toString() in TEAM_SKIPPED_DIRS } }
+                    .sorted()
+                    .forEach { path ->
+                        try {
+                            val fragment = builder.parse(path.toFile())
+                            root.appendChild(doc.importNode(fragment.documentElement, true))
+                            files++
+                        } catch (e: Exception) {
+                            ctx.warn("team/${teamDir.relativize(path)}: cannot be read (${e.message})")
+                        }
+                    }
+            }
+            if (files == 0) {
+                ctx.warn("No element found under $teamDir")
+                return null
+            }
+            doc
+        } catch (e: Exception) {
+            ctx.warn("Failed to read the team/ directory: ${e.message}")
+            null
         }
     }
 
@@ -1020,21 +1106,50 @@ class NeoLoadXmlParser {
      * with their population load policies (constant, rampup, peaks, custom).
      */
     private fun parseScenarioXml(projectDir: Path, ctx: ParserContext): List<Scenario> {
-        val configZip = projectDir.resolve("config.zip")
-        if (!configZip.exists()) return emptyList()
+        val factory = DocumentBuilderFactory.newInstance()
+        factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
+        factory.setFeature("http://xml.org/sax/features/validation", false)
+        val builder = factory.newDocumentBuilder()
 
-        val doc = try {
-            ZipFile(configZip.toFile()).use { zip ->
-                val entry = zip.getEntry("scenario.xml") ?: return emptyList()
-                val factory = DocumentBuilderFactory.newInstance()
-                factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
-                factory.setFeature("http://xml.org/sax/features/validation", false)
-                val builder = factory.newDocumentBuilder()
-                builder.parse(zip.getInputStream(entry))
+        val doc: Document = when (val storage = detectStorage(projectDir)) {
+            is Storage.Zip -> try {
+                ZipFile(storage.zip.toFile()).use { zip ->
+                    val entry = zip.getEntry("scenario.xml") ?: return emptyList()
+                    builder.parse(zip.getInputStream(entry))
+                }
+            } catch (e: Exception) {
+                ctx.warn("Failed to parse scenario.xml: ${e.message}")
+                return emptyList()
             }
-        } catch (e: Exception) {
-            ctx.warn("Failed to parse scenario.xml: ${e.message}")
-            return emptyList()
+            is Storage.Directory -> {
+                val file = storage.dir.resolve("scenario.xml")
+                if (!file.exists()) return emptyList()
+                try {
+                    builder.parse(file.toFile())
+                } catch (e: Exception) {
+                    ctx.warn("Failed to parse scenario.xml: ${e.message}")
+                    return emptyList()
+                }
+            }
+            // Collaboration storage: team/scenarios/<name>.xml, one <scenario> per file
+            is Storage.Team -> {
+                val teamScenarios = storage.teamDir.resolve("scenarios")
+                if (!Files.isDirectory(teamScenarios)) return emptyList()
+                val merged = builder.newDocument()
+                val root = merged.createElement("scenarios")
+                merged.appendChild(root)
+                Files.list(teamScenarios).use { stream ->
+                    stream.filter { it.fileName.toString().endsWith(".xml", ignoreCase = true) }.sorted().forEach { path ->
+                        try {
+                            root.appendChild(merged.importNode(builder.parse(path.toFile()).documentElement, true))
+                        } catch (e: Exception) {
+                            ctx.warn("team/scenarios/${path.fileName}: cannot be read (${e.message})")
+                        }
+                    }
+                }
+                merged
+            }
+            null -> return emptyList()
         }
 
         val scenarios = mutableListOf<Scenario>()
@@ -1296,26 +1411,78 @@ class NeoLoadXmlParser {
         }
     }
 
-    private fun generateDateScript(pattern: String, incType: Int, incValue: Int): String {
-        val offset = when (incType) {
-            0 -> "0" // no offset
-            3 -> "$incValue * 24 * 60 * 60 * 1000" // days
-            4 -> "$incValue * 30 * 24 * 60 * 60 * 1000" // months (approx)
-            5 -> "$incValue * 365 * 24 * 60 * 60 * 1000" // years (approx)
-            else -> "0"
+    /**
+     * JavaScript body of a date variable. NeoLoad patterns follow java.text.SimpleDateFormat:
+     * letters are fields (yyyy, MM, dd, HH, mm, ss, SSS, a...), text between single quotes is
+     * literal and '' is a quote. The increment unit codes are 0 = seconds, 1 = minutes, 2 = hours,
+     * 3 = days, 4 = months, 5 = years (-1 = none).
+     */
+    internal fun generateDateScript(pattern: String, incType: Int, incValue: Int): String {
+        val shift = when {
+            incValue == 0 -> ""
+            incType == 0 -> "d.setSeconds(d.getSeconds() + ($incValue)); "
+            incType == 1 -> "d.setMinutes(d.getMinutes() + ($incValue)); "
+            incType == 2 -> "d.setHours(d.getHours() + ($incValue)); "
+            incType == 3 -> "d.setDate(d.getDate() + ($incValue)); "
+            incType == 4 -> "d.setMonth(d.getMonth() + ($incValue)); "
+            incType == 5 -> "d.setFullYear(d.getFullYear() + ($incValue)); "
+            else -> ""
         }
-        return when (pattern) {
-            "milliseconds since the UNIX epoch" -> "return Date.now() + ($offset);"
-            else -> {
-                val jsFormat = pattern
-                    .replace("yyyy", "' + d.getFullYear() + '")
-                    .replace("MM", "' + String(d.getMonth()+1).padStart(2,'0') + '")
-                    .replace("dd", "' + String(d.getDate()).padStart(2,'0') + '")
-                    .replace("HH", "' + String(d.getHours()).padStart(2,'0') + '")
-                    .replace("mm", "' + String(d.getMinutes()).padStart(2,'0') + '")
-                    .replace("ss", "' + String(d.getSeconds()).padStart(2,'0') + '")
-                "var d = new Date(Date.now() + ($offset)); return '$jsFormat';"
+        if (pattern == "milliseconds since the UNIX epoch") {
+            return "var d = new Date(); ${shift}return d.getTime();"
+        }
+        val parts = mutableListOf<String>()
+        val literal = StringBuilder()
+        fun flushLiteral() {
+            if (literal.isNotEmpty()) {
+                parts.add("'" + literal.toString().replace("\\", "\\\\").replace("'", "\\'") + "'")
+                literal.setLength(0)
             }
         }
+        var i = 0
+        while (i < pattern.length) {
+            val c = pattern[i]
+            if (c == '\'') {
+                if (i + 1 < pattern.length && pattern[i + 1] == '\'') { literal.append('\''); i += 2; continue }
+                val close = pattern.indexOf('\'', i + 1)
+                if (close < 0) { literal.append(pattern.substring(i + 1)); break }
+                literal.append(pattern, i + 1, close)
+                i = close + 1
+                continue
+            }
+            if (c.isLetter()) {
+                var j = i
+                while (j < pattern.length && pattern[j] == c) j++
+                val count = j - i
+                val expr = when (c) {
+                    'y' -> if (count <= 2) "String(d.getFullYear()).slice(-2)" else "d.getFullYear()"
+                    'M' -> if (count >= 2) "String(d.getMonth() + 1).padStart(2, '0')" else "(d.getMonth() + 1)"
+                    'd' -> if (count >= 2) "String(d.getDate()).padStart(2, '0')" else "d.getDate()"
+                    'H' -> if (count >= 2) "String(d.getHours()).padStart(2, '0')" else "d.getHours()"
+                    'h' -> if (count >= 2) "String(d.getHours() % 12 || 12).padStart(2, '0')" else "(d.getHours() % 12 || 12)"
+                    'm' -> if (count >= 2) "String(d.getMinutes()).padStart(2, '0')" else "d.getMinutes()"
+                    's' -> if (count >= 2) "String(d.getSeconds()).padStart(2, '0')" else "d.getSeconds()"
+                    'S' -> "String(d.getMilliseconds()).padStart(3, '0')"
+                    'a' -> "(d.getHours() < 12 ? 'AM' : 'PM')"
+                    'E' -> "['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()]"
+                    'Z' -> "(function () { var o = -d.getTimezoneOffset(); var s = o >= 0 ? '+' : '-'; o = Math.abs(o); return s + String(Math.floor(o / 60)).padStart(2, '0') + String(o % 60).padStart(2, '0'); })()"
+                    'X' -> "(function () { var o = -d.getTimezoneOffset(); if (o === 0) return 'Z'; var s = o >= 0 ? '+' : '-'; o = Math.abs(o); return s + String(Math.floor(o / 60)).padStart(2, '0') + ':' + String(o % 60).padStart(2, '0'); })()"
+                    else -> null
+                }
+                if (expr == null) {
+                    literal.append(pattern, i, j) // unknown letter: kept as text
+                } else {
+                    flushLiteral()
+                    parts.add(expr)
+                }
+                i = j
+                continue
+            }
+            literal.append(c)
+            i++
+        }
+        flushLiteral()
+        val concat = if (parts.isEmpty()) "''" else parts.joinToString(" + ")
+        return "var d = new Date(); ${shift}return '' + $concat;"
     }
 }

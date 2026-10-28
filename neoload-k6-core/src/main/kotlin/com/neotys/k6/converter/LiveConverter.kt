@@ -201,6 +201,22 @@ class LiveConverter {
                 }
                 .forEach { p -> sig = 31 * sig + p.getLastModifiedTime().toMillis() + p.fileName.toString().hashCode() }
         }
+        // Older layout: config/ directory
+        val configDir = dir.resolve("config")
+        if (configDir.isDirectory()) {
+            Files.list(configDir).use { stream ->
+                stream.filter { it.isRegularFile() && it.fileName.toString().endsWith(".xml", ignoreCase = true) }
+                    .forEach { p -> sig = 31 * sig + p.getLastModifiedTime().toMillis() + p.fileName.toString().hashCode() }
+            }
+        }
+        // Collaboration storage: every XML fragment under team/ counts
+        val team = dir.resolve("team")
+        if (team.isDirectory()) {
+            Files.walk(team).use { stream ->
+                stream.filter { it.isRegularFile() && it.fileName.toString().endsWith(".xml", ignoreCase = true) }
+                    .forEach { p -> sig = 31 * sig + p.getLastModifiedTime().toMillis() + p.fileName.toString().hashCode() }
+            }
+        }
         return sig
     }
 }

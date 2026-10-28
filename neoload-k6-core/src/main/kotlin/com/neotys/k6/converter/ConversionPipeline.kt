@@ -97,6 +97,10 @@ class ConversionPipeline {
     private fun isNativeProjectDir(dir: java.nio.file.Path): Boolean {
         if (!Files.isDirectory(dir)) return false
         if (dir.resolve("config.zip").exists() || dir.resolve("repository.xml").exists()) return true
+        // Older layout: config/repository.xml
+        if (dir.resolve("config").resolve("repository.xml").exists()) return true
+        // Collaboration storage (team server / git): elements under team/
+        if (Files.isDirectory(dir.resolve("team")) && Files.isDirectory(dir.resolve("team").resolve("vus"))) return true
         // A .nlp descriptor also marks a native project (config path defaults to config.zip)
         Files.list(dir).use { stream ->
             return stream.anyMatch { it.extension.equals("nlp", ignoreCase = true) }

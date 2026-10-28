@@ -263,8 +263,14 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 
 | Format | Détection | Fichiers lus |
 |---|---|---|
-| **Natif GUI** (.nlp + config.zip) | `config.zip` présent | `repository.xml` dans le ZIP |
+| **Natif GUI** (.nlp + config.zip) | `config.zip` présent, ou chemin `project.config.path` du `.nlp` | `repository.xml` + `scenario.xml` dans le ZIP |
+| **Natif, dossier** (anciennes versions) | `config/repository.xml` ou `repository.xml` à la racine | `repository.xml` + `scenario.xml` du dossier |
+| **Collaboration** (team server / git, `team.server.enabled=true`) | dossier `team/` sans `config.zip` | tous les fragments XML de `team/` (`vus/<parcours>.xml` et ses sous-dossiers, `populations/`, `servers/`, `variables/`) fusionnés en un seul document ; scénarios dans `team/scenarios/*.xml` |
 | **YAML as-code** | Fichiers `.yaml`/`.yml` | Tous les YAML du répertoire |
+
+L'ordre de détection est dans `NeoLoadXmlParser.detectStorage`. Au format collaboration, les noms de fichiers
+encodent les caractères spéciaux (`@` = majuscule suivante, `#E9` = « é ») mais seuls les contenus XML sont lus.
+Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `js-libraries` sont ignorés.
 
 ### Ce qui est converti
 
@@ -283,6 +289,7 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | Assertion status | `check(res, { 'name': r => r.status === 200 })` |
 | Delay / Think time | `sleep(seconds)` |
 | Variable constante | `const VAR = __ENV.VAR \|\| 'default'` |
+| Variable date (`variable-date`, `variable-currentdate`) | fonction JS construite depuis le motif `SimpleDateFormat` (`yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`, littéraux entre quotes, millisecondes, AM/PM, fuseau) avec l'incrément (secondes → années via `setDate`/`setMonth`…) |
 | Variable compteur | Closure avec incrément |
 | Variable random | `Math.random()` |
 | Variable JavaScript | Inline converti (`context.variableManager` → `ctx.`) |
@@ -499,8 +506,8 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 38 tests couvrent : parsers (YAML + XML natif, actions avancées SQL/Kafka, scenario.xml), générateurs (HTTP, Kafka SASL/Avro, SQL,
-# scénarios Runtime), optimiseur, pipeline, LiveConverter/source map/protocoles
+# 43 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
+# générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles
 ```
 
 ### Ajouter un nouveau type d'extracteur

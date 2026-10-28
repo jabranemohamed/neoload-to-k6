@@ -69,9 +69,9 @@ object AssertionGenerator {
                 val value = assertion.contains!!
                 val label = assertion.name ?: "${prefix}body contains '${value.take(30)}'"
                 val predicate = if (assertion.not) {
-                    "!r.body.includes('${escapeJs(value)}')"
+                    "!String(r.body || '').includes('${escapeJs(value)}')"
                 } else {
-                    "r.body.includes('${escapeJs(value)}')"
+                    "String(r.body || '').includes('${escapeJs(value)}')"
                 }
                 label to predicate
             }
@@ -80,9 +80,9 @@ object AssertionGenerator {
                 val pattern = assertion.regexp!!
                 val label = assertion.name ?: "${prefix}body matches /${pattern.take(30)}/"
                 val predicate = if (assertion.not) {
-                    "!/${escapeJsRegex(pattern)}/.test(r.body)"
+                    "!/${escapeJsRegex(pattern)}/.test(String(r.body || ''))"
                 } else {
-                    "/${escapeJsRegex(pattern)}/.test(r.body)"
+                    "/${escapeJsRegex(pattern)}/.test(String(r.body || ''))"
                 }
                 label to predicate
             }
