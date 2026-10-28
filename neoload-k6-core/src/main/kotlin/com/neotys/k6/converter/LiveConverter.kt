@@ -27,7 +27,26 @@ class LiveConverter {
         val project: NeoLoadProject,
         val warnings: List<String>,
         val signature: Long,
+        /** Parser warnings with their location ("UserPath[name] > …" or empty for project-wide ones). */
+        val warningDetails: List<com.neotys.k6.parser.ParserWarning> = emptyList(),
     ) {
+        /**
+         * Project warnings relevant to one User Path: those raised while parsing it, plus the
+         * project-wide ones (no location). Warnings of the other User Paths are left out.
+         */
+        fun warningsFor(userPathName: String): List<String> {
+            if (warningDetails.isEmpty()) return warnings
+            val prefix = "UserPath[$userPathName]"
+            return warningDetails
+                .filter { it.location.isEmpty() || it.location == prefix || it.location.startsWith("$prefix > ") }
+                .map { it.message }
+                .distinct()
+        }
+
+        /** Project-wide warnings only (no User Path location). */
+        val globalWarnings: List<String>
+            get() = if (warningDetails.isEmpty()) warnings else warningDetails.filter { it.location.isEmpty() }.map { it.message }.distinct()
+
         val userPathNames: List<String> get() = project.userPaths.map { it.name }
         val scenarioNames: List<String> get() = project.scenarios.map { it.name }
         val populationNames: List<String> get() = project.populations.map { it.name }
@@ -101,6 +120,7 @@ class LiveConverter {
             project = result.project,
             warnings = result.warnings.map { it.message },
             signature = signature(projectDir),
+            warningDetails = result.warnings,
         )
     }
 

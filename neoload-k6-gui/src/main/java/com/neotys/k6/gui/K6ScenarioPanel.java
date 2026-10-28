@@ -217,7 +217,7 @@ class K6ScenarioPanel extends JPanel {
                     if (scenarioCombo.getItemCount() == 0) {
                         working = false;
                         setStatus("Aucun scénario dans ce projet (vue Runtime → Scenarios)", true);
-                        showEmpty(lp.getWarnings());
+                        showEmpty(lp.getGlobalWarnings());
                     } else {
                         convertSelected();
                     }
@@ -250,7 +250,7 @@ class K6ScenarioPanel extends JPanel {
                     code.setDocument(doc);
                     code.setRegions(regionsOf(script.getNodes()));
                     rebuildTree(script.getNodes());
-                    showWarnings(lp.getWarnings(), script.getWarnings());
+                    showWarnings(lp.getGlobalWarnings(), script.getWarnings());
                     working = false;
                     setStatus("scenarios/" + script.getFileName() + " — " + code.lineCount() + " lignes, "
                             + script.getPopulationNames().size() + " population(s) → " + script.getPopulationNames().size() + " scénario(s) k6"

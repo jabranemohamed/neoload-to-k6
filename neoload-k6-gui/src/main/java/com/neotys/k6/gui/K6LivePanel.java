@@ -320,7 +320,7 @@ class K6LivePanel extends JPanel {
                                 : "Aucun parcours utilisateur n'utilise " + flavor.protocolLabel() + " dans ce projet ("
                                     + lp.getUserPathNames().size() + " parcours, aucune action "
                                     + (flavor.protocol == LiveConverter.Protocol.KAFKA ? "KafkaSendAction" : "SQL Connection / SQL") + ")", true);
-                        showEmpty(lp.getWarnings());
+                        showEmpty(lp.getGlobalWarnings());
                     } else {
                         convertSelected();
                     }
@@ -357,7 +357,8 @@ class K6LivePanel extends JPanel {
                     regions.addAll(errorRegions(script.getNodes()));
                     code.setRegions(regions);
                     rebuildTree(script.getNodes());
-                    showWarnings(lp.getWarnings(), script.getWarnings(), script.getIssues());
+                    // project warnings of this User Path only (+ project-wide ones), not those of the other paths
+                    showWarnings(lp.warningsFor(name), script.getWarnings(), script.getIssues());
                     working = false;
                     int lines = code.lineCount();
                     int requests = countKind(script.getNodes(), "request");
@@ -575,7 +576,7 @@ class K6LivePanel extends JPanel {
             }
             if (!projectWarnings.isEmpty()) {
                 if (doc.getLength() > 0) doc.insertString(doc.getLength(), "\n", normal);
-                doc.insertString(doc.getLength(), "Projet :\n", title);
+                doc.insertString(doc.getLength(), "Projet (ce parcours) :\n", title);
                 int shown = 0;
                 for (String w : projectWarnings) {
                     if (shown++ >= 30) { doc.insertString(doc.getLength(), "… (" + (projectWarnings.size() - 30) + " autres)\n", normal); break; }

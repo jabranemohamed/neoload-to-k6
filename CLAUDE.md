@@ -145,6 +145,9 @@ Le plugin ajoute un onglet **K6** après **Monitors & Connectors** dans la vue *
   extracteurs + `check`, boucle → `for`, etc. Cliquer dans le code sélectionne l'élément.
 - **La sélection faite dans l'arbre NeoLoad (onglet User Paths) est reprise** à l'ouverture de l'onglet K6 :
   sélectionner une requête dans NeoLoad puis cliquer K6 montre directement son code.
+- La zone « Avertissements de conversion » ne montre que ce qui concerne le parcours affiché : erreurs et
+  avertissements du script, puis « Projet (ce parcours) » = avertissements du parser localisés dans ce parcours
+  (`UserPath[nom]`) et avertissements globaux du projet. Ceux des autres parcours sont masqués.
 - L'aperçu se recharge quand le projet est **enregistré** (⌘S : NeoLoad réécrit `config.zip`), ou via
   **Actualiser**. Boutons **Exporter…** (dialogue d'export classique), **Copier**, **Enregistrer…**.
 
