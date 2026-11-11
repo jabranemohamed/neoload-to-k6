@@ -159,6 +159,29 @@ class NeoLoadXmlParser {
         return fallback
     }
 
+    /**
+     * Parses one collaboration fragment, which is not always a well-formed document: NeoLoad writes
+     * a page and its requests one after the other in the same file. The content (without its XML
+     * declaration) is wrapped in a synthetic root and every top-level element is returned.
+     */
+    internal fun parseFragment(builder: javax.xml.parsers.DocumentBuilder, path: Path): List<Element> {
+        val bytes = Files.readAllBytes(path)
+        val head = String(bytes, 0, minOf(bytes.size, 200), Charsets.ISO_8859_1)
+        val charset = Regex("""^\s*<\?xml[^>]*encoding\s*=\s*["']([^"']+)["']""").find(head)?.groupValues?.get(1)
+            ?.let { runCatching { java.nio.charset.Charset.forName(it) }.getOrNull() } ?: Charsets.UTF_8
+        var text = String(bytes, charset).removePrefix("\uFEFF")
+        text = text.replace(Regex("""^\s*<\?xml.*?\?>""", RegexOption.DOT_MATCHES_ALL), "")
+        val wrapped = "<neoload-fragment>$text</neoload-fragment>"
+        val doc = builder.parse(org.xml.sax.InputSource(java.io.StringReader(wrapped)))
+        val out = mutableListOf<Element>()
+        val children = doc.documentElement.childNodes
+        for (i in 0 until children.length) {
+            val n = children.item(i)
+            if (n is Element) out.add(n)
+        }
+        return out
+    }
+
     private fun describe(storage: Storage, projectDir: Path): String = when (storage) {
         is Storage.Zip -> projectDir.relativize(storage.zip).toString()
         is Storage.Directory -> projectDir.relativize(storage.dir).toString().ifEmpty { "repository.xml" }
@@ -201,8 +224,11 @@ class NeoLoadXmlParser {
                     .sorted()
                     .forEach { path ->
                         try {
-                            val fragment = builder.parse(path.toFile())
-                            root.appendChild(doc.importNode(fragment.documentElement, true))
+                            // A fragment may hold several top-level elements (an http-page followed by
+                            // its http-actions): parse it wrapped in a synthetic root, keep every element
+                            for (element in parseFragment(builder, path)) {
+                                root.appendChild(doc.importNode(element, true))
+                            }
                             files++
                         } catch (e: Exception) {
                             ctx.warn("team/${teamDir.relativize(path)}: cannot be read (${e.message})")
@@ -337,12 +363,7 @@ class NeoLoadXmlParser {
 
         // File variables
         forEachElement(doc, "variable-file") { el ->
-            val columns = mutableListOf<String>()
-            val colElements = el.getElementsByTagName("column")
-            for (j in 0 until colElements.length) {
-                val colEl = colElements.item(j) as Element
-                columns.add(colEl.getAttribute("name"))
-            }
+            val columns = columnsByNumber(el)
             variables.add(FileVariable(
                 name = el.getAttribute("name"),
                 path = el.getAttribute("filename"),
@@ -359,11 +380,7 @@ class NeoLoadXmlParser {
 
         // List variables (inline table; NeoLoad stores the rows as a Java-serialized String[][])
         forEachElement(doc, "variable-list") { el ->
-            val columns = mutableListOf<String>()
-            val colElements = el.getElementsByTagName("column")
-            for (j in 0 until colElements.length) {
-                columns.add((colElements.item(j) as Element).getAttribute("name"))
-            }
+            val columns = columnsByNumber(el)
             val valuesEl = el.getElementsByTagName("values").item(0)
             val rows = valuesEl?.textContent?.trim()?.let { decodeSerializedRows(it) } ?: emptyList()
             if (valuesEl != null && rows.isEmpty()) {
@@ -559,6 +576,27 @@ class NeoLoadXmlParser {
 
             "custom-action" -> {
                 parseCustomAction(el, ctx)
+            }
+
+            // WebSocket (push) actions: kept in the tree as non-converted elements so they are visible
+            "websocket-channel-action", "websocket-action", "push-message" -> {
+                val type = when (el.tagName) {
+                    "websocket-channel-action" -> "WebSocket channel"
+                    "websocket-action" -> "WebSocket message"
+                    else -> "WebSocket push message"
+                }
+                val params = linkedMapOf<String, String>()
+                el.getAttribute("path").takeIf { it.isNotEmpty() }?.let { params["path"] = it }
+                el.getAttribute("serverUid").takeIf { it.isNotEmpty() }?.let { params["server"] = it }
+                el.getAttribute("websocket-channel-uid").takeIf { it.isNotEmpty() }?.let { params["channel"] = it }
+                el.getAttribute("synchronous-type").takeIf { it.isNotEmpty() }?.let { params["mode"] = it }
+                getChildText(el, "binaryPostContentBase64")?.let { b64 ->
+                    runCatching { String(java.util.Base64.getMimeDecoder().decode(b64), Charsets.UTF_8) }.getOrNull()
+                        ?.let { params["body"] = it.take(300) }
+                }
+                forEachChildElement(el, "variable-extractor") { ex -> params["extracts"] = (params["extracts"]?.let { "$it, " } ?: "") + ex.getAttribute("name") }
+                ctx.warn("$type '${el.getAttribute("name")}' not converted to k6 yet (k6/websockets)")
+                CustomActionStep(type = type, name = el.getAttribute("name").ifEmpty { type }, parameters = params)
             }
 
             "fork-action" -> {
@@ -785,31 +823,33 @@ class NeoLoadXmlParser {
         // Body
         val body = extractBody(el)
 
-        // Parameters (query params or form params)
+        // <parameter>: form body of a POST/PUT/PATCH (postType 1), URL parameters for any other request
         val params = mutableListOf<Pair<String, String>>()
         forEachChildElement(el, "parameter") { paramEl ->
             params.add(paramEl.getAttribute("name") to paramEl.getAttribute("value"))
         }
 
-        // URL post parameters (form)
-        val postParams = mutableListOf<Pair<String, String>>()
+        // <urlPostParameter>: URL parameters of a request that has a body (POST/PUT…), e.g. ?sentry_key=…
+        val urlParams = mutableListOf<Pair<String, String>>()
         forEachChildElement(el, "urlPostParameter") { paramEl ->
-            postParams.add(paramEl.getAttribute("name") to paramEl.getAttribute("value"))
+            urlParams.add(paramEl.getAttribute("name") to paramEl.getAttribute("value"))
         }
 
+        val bodyMethod = method.uppercase() in setOf("POST", "PUT", "PATCH") && el.getAttribute("postType") != "6"
+        val queryParams = if (bodyMethod) urlParams else params + urlParams
+        val formParams = if (bodyMethod) params else emptyList()
+
         // Build URL with query params
-        val url = if (params.isNotEmpty() && method.uppercase() == "GET") {
-            val queryString = params.joinToString("&") { "${it.first}=${it.second}" }
+        val url = if (queryParams.isNotEmpty()) {
+            val queryString = queryParams.joinToString("&") { "${it.first}=${it.second}" }
             if (path.contains("?")) "$path&$queryString" else "$path?$queryString"
         } else {
             path
         }
 
-        // Build form body from post params
-        val finalBody = body ?: if (postParams.isNotEmpty()) {
-            postParams.joinToString("&") { "${it.first}=${it.second}" }
-        } else if (params.isNotEmpty() && method.uppercase() != "GET") {
-            params.joinToString("&") { "${it.first}=${it.second}" }
+        // Build form body from the form parameters
+        val finalBody = body ?: if (formParams.isNotEmpty()) {
+            formParams.joinToString("&") { "${it.first}=${it.second}" }
         } else null
 
         // Extractors
@@ -830,6 +870,8 @@ class NeoLoadXmlParser {
             body = finalBody,
             bodyType = BodyType.fromContentType(contentType),
             followRedirects = el.getAttribute("followRedirects") != "false",
+            followsRedirect = el.getAttribute("actionType") == "2",
+            recordedStatus = el.getAttribute("recordedResponseCode").toIntOrNull(),
             extractors = extractors,
             assertions = assertions,
         ))
@@ -1046,6 +1088,15 @@ class NeoLoadXmlParser {
         val xpath = el.getAttribute("xpath")
         val extractType = el.getAttribute("extractType").toIntOrNull() ?: 0
 
+        // Value decoding (NeoLoad "Decode" options): custom JavaScript decoder, HTML or URL decoding
+        val jsDecoderText = getChildText(el, "jsDecoder")
+        val decoder: Pair<DecodeType, String?>? = when {
+            el.getAttribute("valueCustomEncoded") == "true" && !jsDecoderText.isNullOrBlank() -> DecodeType.CUSTOM to jsDecoderText
+            el.getAttribute("valueHtmlEncoded") == "true" -> DecodeType.HTML to null
+            el.getAttribute("valueUrlEncoded") == "true" -> DecodeType.URL to null
+            else -> null
+        }
+
         // NeoLoad extractType: 0=Headers, 1=Body, 2=Both, 3=XPath, 4=JSONPath, 5=RegExp, 6=Header name
         // JSONPath extractors store their expression in the "jsonpath" attribute
         val jsonpathAttr = el.getAttribute("jsonpath")
@@ -1072,6 +1123,11 @@ class NeoLoadXmlParser {
             defaultValue = el.getAttribute("defaultValue").ifEmpty { null }?.replace("&lt;", "<")?.replace("&gt;", ">"),
             extractOnce = el.getAttribute("extractOnce") == "true",
             throwAssertionError = el.getAttribute("assertionOnNoMatch") == "true",
+            decode = decoder?.first,
+            jsDecoder = decoder?.second,
+            fromVariable = listOf("extractFromVarName", if (el.getAttribute("displayMode") == "1") "extractFromVarNameAdv" else "extractFromVarNameSimple")
+                .map { el.getAttribute(it).trim() }.firstOrNull { it.isNotEmpty() }
+                ?.removePrefix("\${")?.removeSuffix("}"),
         )
     }
 
@@ -1180,7 +1236,7 @@ class NeoLoadXmlParser {
                 Files.list(teamScenarios).use { stream ->
                     stream.filter { it.fileName.toString().endsWith(".xml", ignoreCase = true) }.sorted().forEach { path ->
                         try {
-                            root.appendChild(merged.importNode(builder.parse(path.toFile()).documentElement, true))
+                            for (element in parseFragment(builder, path)) root.appendChild(merged.importNode(element, true))
                         } catch (e: Exception) {
                             ctx.warn("team/scenarios/${path.fileName}: cannot be read (${e.message})")
                         }
@@ -1397,6 +1453,25 @@ class NeoLoadXmlParser {
         } catch (e: Exception) {
             emptyList()
         }
+    }
+
+    /**
+     * Column names of a file/list variable placed at their `number` (the CSV column index):
+     * NeoLoad lists columns in any order (e.g. Email=0, MAIA=1, Nom=3, Password=2). Unnamed
+     * positions in between get a placeholder name so indexes stay aligned with the CSV.
+     */
+    internal fun columnsByNumber(variableEl: Element): List<String> {
+        val cols = mutableListOf<Pair<Int, String>>()
+        val colElements = variableEl.getElementsByTagName("column")
+        for (j in 0 until colElements.length) {
+            val colEl = colElements.item(j) as Element
+            cols.add((colEl.getAttribute("number").toIntOrNull() ?: j) to colEl.getAttribute("name"))
+        }
+        if (cols.isEmpty()) return emptyList()
+        val size = cols.maxOf { it.first } + 1
+        val names = MutableList(size) { "column${it + 1}" }
+        for ((n, name) in cols) if (n >= 0) names[n] = name
+        return names
     }
 
     // --- Utility methods ---

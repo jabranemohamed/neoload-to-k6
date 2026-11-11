@@ -161,11 +161,13 @@ class ScenarioConversionTest {
         assertThat(js).contains("executor: 'per-vu-iterations'")
         assertThat(js).contains("iterations: 50,")
         // exec functions: weighted choice for the mixed population
-        assertThat(js).contains("export function popMixte(data) {")
-        assertThat(js).contains("if (r < 70) return path_parcoursA.default(data && data['Parcours A']);")
-        assertThat(js).contains("return path_parcoursB.default(data && data['Parcours B']);")
-        assertThat(js).contains("export function setup() {")
-        assertThat(js).contains("if (path_parcoursA.setup) data['Parcours A'] = path_parcoursA.setup();")
+        assertThat(js).contains("export function popMixte() {")
+        assertThat(js).contains("if (r < 70) return path_parcoursA.default();")
+        assertThat(js).contains("return path_parcoursB.default();")
+        // Init runs per VU inside each path's default function: no global setup(), End in teardown()
+        assertThat(js).doesNotContain("export function setup()")
+        assertThat(js).contains("export function teardown() {")
+        assertThat(js).contains("if (path_parcoursA.teardown) path_parcoursA.teardown();")
         assertThat(js).doesNotContain("@nl:")
 
         // source map: scenario → options → population → load/duration/start-stop

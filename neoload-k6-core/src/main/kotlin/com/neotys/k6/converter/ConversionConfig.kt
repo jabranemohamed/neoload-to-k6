@@ -5,7 +5,7 @@ import java.nio.file.Path
 /**
  * Configuration for the conversion pipeline.
  */
-data class ConversionConfig(
+data class ConversionConfig @JvmOverloads constructor(
     /** NeoLoad project directory containing YAML files. */
     val projectDir: Path,
 
@@ -32,4 +32,7 @@ data class ConversionConfig(
 
     /** Base URL override (replaces server URLs). */
     val baseUrlOverride: String? = null,
+
+    /** Tag every request with its NeoLoad recorded status (nl_recorded), for the k6 validation. */
+    val validationTags: Boolean = false,
 )

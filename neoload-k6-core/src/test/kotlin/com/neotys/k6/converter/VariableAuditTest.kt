@@ -51,6 +51,14 @@ class VariableAuditTest {
               </virtual-user>
               <http-action actionType="1" method="GET" name="/token" path="/token" serverUid="api.example.com" uid="req-token">
                 <variable-extractor name="Var_StateToken" uid="ext-token" extractType="5" regExp="stateToken=(.*?)&amp;" matchNumber="0" defaultValue="NONE"/>
+                <variable-extractor name="Okta_Token" uid="ext-okta" extractType="0" regExp="stateToken = '(.*?)';" matchNumber="1" template="${'$'}1${'$'}" defaultValue="NONE" valueEncoded="true" valueCustomEncoded="true"><jsDecoder><![CDATA[function decode(encodedValue) {
+                    return encodedValue.replace(/\x([0-9A-Fa-f]{2})/g, function(m, h) { return String.fromCharCode(parseInt(h, 16)); });
+                }]]></jsDecoder></variable-extractor>
+                <variable-extractor name="Pair" uid="ext-pair" extractType="5" regExp="id=(\d+)&amp;v=(\w+)" matchNumber="1" template="${'$'}2${'$'}-${'$'}1${'$'}" defaultValue="NONE"/>
+                <header name="Cookie" value="JSESSIONID=RECORDED; DT=abc"/>
+                <header name="Accept" value="text/html"/>
+                <header name="Host" value="recorded.example.com"/>
+                <header name="Content-Length" value="42"/>
               </http-action>
               <js-action enabled="true" filename="scripts/jsAction_1.js" name="Decode" uid="js-decode"/>
               <http-action actionType="1" method="POST" name="/use" path="/use/${'$'}{id_pce_clean}" serverUid="api.example.com" uid="req-use">
@@ -78,6 +86,14 @@ class VariableAuditTest {
         assertThat(js).contains("`${'$'}{ctx.varStateTokenDecode}`")
         assertThat(js).doesNotContain("__ENV.ID_PCE_CLEAN")
         assertThat(js).doesNotContain("__ENV.VAR_STATETOKEN_DECODE")
+        // custom decoder applied to the extracted value, template, body + headers searched, recorded cookies dropped
+        assertThat(js).contains("ctx.oktaToken = ctx.oktaToken == null ? ctx.oktaToken : (function () {")
+        assertThat(js).contains("return decode;")
+        assertThat(js).contains("})()(ctx.oktaToken);")
+        assertThat(js).contains("((pair_res1Match[2] || '') + '-' + (pair_res1Match[1] || ''))")
+        assertThat(js).contains("Object.entries(res1.headers || {})")
+        assertThat(js).doesNotContain("JSESSIONID=RECORDED")
+        assertThat(js).doesNotContain("recorded.example.com").doesNotContain("'Content-Length'")
         // occurrence 0 = random occurrence
         assertThat(js).contains("Math.floor(Math.random() * varStateToken_res1All.length)")
     }

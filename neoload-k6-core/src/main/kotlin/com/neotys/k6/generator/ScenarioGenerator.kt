@@ -75,22 +75,21 @@ object ScenarioGenerator {
                 if (population == null) {
                     context.warnings.add("Population '${pop.name}' is not defined in the project (no User Path to run)")
                     builder.comment("WARNING: population '${pop.name}' not found in the project")
-                    builder.block("export function $fn(data)") { line("// TODO: call the User Path function(s) of '${pop.name}'") }
+                    builder.block("export function $fn()") { line("// TODO: call the User Path function(s) of '${pop.name}'") }
                 } else if (paths.size == 1) {
                     val ident = importNames[paths[0].name]!!
                     builder.comment("Population ${pop.name}: 100% ${paths[0].name}")
-                    builder.block("export function $fn(data)") { line("$ident.default(data && data['${escapeJs(paths[0].name)}']);") }
+                    builder.block("export function $fn()") { line("$ident.default();") }
                 } else {
                     builder.comment("Population ${pop.name}: " + paths.joinToString(", ") { "${fmtPct(it.distribution)}% ${it.name}" } + " (weighted random choice per iteration)")
-                    builder.block("export function $fn(data)") {
+                    builder.block("export function $fn()") {
                         line("const r = Math.random() * 100;")
                         var cumul = 0.0
                         for ((i, up) in paths.withIndex()) {
                             cumul += up.distribution
                             val ident = importNames[up.name]!!
-                            val arg = "data && data['${escapeJs(up.name)}']"
-                            if (i < paths.size - 1) line("if (r < ${fmtPct(cumul)}) return $ident.default($arg);")
-                            else line("return $ident.default($arg);")
+                            if (i < paths.size - 1) line("if (r < ${fmtPct(cumul)}) return $ident.default();")
+                            else line("return $ident.default();")
                         }
                     }
                 }
@@ -98,18 +97,14 @@ object ScenarioGenerator {
             }
             endMark(builder, context)
 
-            // setup()/teardown(): run the Init/End of every User Path once (k6 semantics)
+            // Init runs per VU inside each User Path's default function; End runs once in teardown()
             if (importNames.isNotEmpty()) {
                 builder.emptyLine()
-                mark(builder, context, "lifecycle", "setup() / teardown()", "Init et End des parcours")
-                builder.comment("Init containers (setup) and End containers (teardown) of the User Paths, run once by k6")
-                builder.block("export function setup()") {
-                    line("const data = {};")
-                    for ((name, ident) in importNames) line("if ($ident.setup) data['${escapeJs(name)}'] = $ident.setup();")
-                    line("return data;")
-                }
-                builder.block("export function teardown(data)") {
-                    for ((name, ident) in importNames) line("if ($ident.teardown) $ident.teardown(data && data['${escapeJs(name)}']);")
+                mark(builder, context, "lifecycle", "teardown()", "End des parcours")
+                builder.comment("Init containers run in each User Path's default function, once per VU (like NeoLoad)")
+                builder.comment("End containers of the User Paths, run once by k6 at the end of the test")
+                builder.block("export function teardown()") {
+                    for ((_, ident) in importNames) line("if ($ident.teardown) $ident.teardown();")
                 }
                 endMark(builder, context)
             }

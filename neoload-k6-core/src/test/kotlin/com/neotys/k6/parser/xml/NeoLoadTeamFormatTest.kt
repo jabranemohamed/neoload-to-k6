@@ -45,6 +45,23 @@ class NeoLoadTeamFormatTest {
               <weighted-embedded-action uid="req-liste"/>
             </basic-logical-action-container>
         """.trimIndent())
+        // NeoLoad writes a page and its requests in the same fragment (several top-level elements)
+        Files.createDirectories(vu.resolve("init-container"))
+        team.resolve("vus").resolve("@scenario 6 - @lister.xml").let { f ->
+            f.writeText(f.toFile().readText().replace(
+                """<init-container element-number="1" execution-type="0" weightsEnabled="false"/>""",
+                """<init-container element-number="1" execution-type="0" weightsEnabled="false"><weighted-embedded-action uid="page-login"/></init-container>"""))
+        }
+        vu.resolve("init-container").resolve("#2F.xml").writeText("""
+            <http-page name="/" thinkTime="2525" uid="page-login">
+                <embedded-action>req-root</embedded-action>
+                <embedded-action>req-css</embedded-action>
+            </http-page>
+            <http-action actionType="1" method="GET" name="/" path="/" serverUid="https://omega-gateway-pf.in.grdf.net" uid="req-root">
+                <header name="Accept" value="text/html"/>
+            </http-action>
+            <http-action actionType="1" method="GET" name="/app.css" path="/app.css" serverUid="https://omega-gateway-pf.in.grdf.net" uid="req-css"/>
+        """.trimIndent())
         vu.resolve("actions-container").resolve("delay.xml").writeText("""
             <delay-action duration="1500" isThinkTime="true" name="delay" uid="delay-1"/>
         """.trimIndent())
@@ -98,6 +115,10 @@ class NeoLoadTeamFormatTest {
         assertThat(loaded.scenarioNames).containsExactly("NOMINALE")
 
         val path = loaded.project.userPaths.single()
+        val page = (path.init!!.steps.single() as TransactionStep).transaction
+        assertThat(page.name).isEqualTo("/")
+        assertThat(page.steps.filterIsInstance<RequestStep>().map { it.request.url }).containsExactly("/", "/app.css")
+        assertThat(loaded.warnings).noneMatch { it.contains("cannot be read") }
         val tx = (path.actions.steps[0] as TransactionStep).transaction
         assertThat(tx.name).isEqualTo("T05_Liste")
         val req = (tx.steps.single() as RequestStep).request

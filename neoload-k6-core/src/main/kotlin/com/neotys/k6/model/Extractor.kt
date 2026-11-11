@@ -18,6 +18,10 @@ data class Extractor(
     val extractOnce: Boolean = false,
     val defaultValue: String? = null,
     val throwAssertionError: Boolean = false,
+    /** Body of NeoLoad's custom decoder (`function decode(encodedValue) {...}`), when decode = CUSTOM. */
+    val jsDecoder: String? = null,
+    /** Extract from the value of this NeoLoad variable instead of the response (extractFromVarName). */
+    val fromVariable: String? = null,
 ) {
     /** Determines the extraction strategy to use for K6 generation. */
     val strategy: ExtractionStrategy
@@ -53,7 +57,7 @@ enum class ExtractionStrategy {
 }
 
 enum class DecodeType {
-    HTML, URL;
+    HTML, URL, CUSTOM;
 
     companion object {
         fun fromString(value: String?): DecodeType? = when (value?.lowercase()) {

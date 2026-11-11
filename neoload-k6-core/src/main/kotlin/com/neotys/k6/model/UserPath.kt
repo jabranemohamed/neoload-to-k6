@@ -4,7 +4,7 @@ package com.neotys.k6.model
  * Represents a NeoLoad User Path (virtual user script).
  *
  * A User Path has three phases:
- * - init: executed once at start (maps to K6 setup())
+ * - init: executed once per virtual user before its first iteration (nlInit() called by the K6 default function)
  * - actions: main loop executed per iteration (maps to K6 default function)
  * - end: executed once at end (maps to K6 teardown())
  */

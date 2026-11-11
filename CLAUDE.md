@@ -155,6 +155,25 @@ Le mapping élément → lignes vient de marqueurs `// @nl:begin:<kind>:<name>` 
 `K6Generator` quand `sourceMap = true`, puis extraits et supprimés par `SourceMapExtractor` (voir
 `generator/SourceMap.kt`). Les scripts exportés en fichiers ne contiennent jamais ces marqueurs.
 
+#### Bouton « Valider k6 » (équivalent du « Check User Path » NeoLoad)
+
+Le bouton **Valider k6** des onglets K6 / K6 Kafka / K6 SQL ouvre `K6ValidationDialog` (non modal) ;
+le moteur est `validate/K6Validator.kt` (core, réutilisable hors GUI) :
+
+1. le parcours est exporté dans un dossier temporaire (`ConversionConfig.validationTags = true` : chaque requête
+   porte le tag `nl_recorded` = statut HTTP enregistré par NeoLoad, `recordedResponseCode`) ;
+2. `k6 inspect` vérifie que le script se charge (erreur de syntaxe, extension absente → message explicite,
+   ex. binaire xk6-kafka) ;
+3. `k6 run --vus 1 --iterations 1 --out json=…` joue une itération ; par défaut les `sleep()` sont neutralisés
+   comme le Check User Path (case « Ignorer les temps de réflexion »), délai max réglable.
+
+Résultat : tableau **Requêtes** (transaction, méthode, requête, statut k6, statut **enregistré**, durée, erreur ;
+vert si le statut est celui de l'enregistrement ou si les deux sont < 400, rouge sinon), tableau **Checks**,
+**Journal k6** complet. Double-clic sur une requête → sélection de sa transaction dans l'arbre de l'onglet.
+Le binaire k6 (auto-détecté, ou choisi pour un k6 xk6-kafka/xk6-sql), les variables `--env` et l'option think
+times sont mémorisés (`Preferences`). Le code d'erreur k6 `1000 + statut` des réponses 4xx/5xx n'est pas compté
+comme une erreur réseau. Vérifié sur le projet SMK (OAuth Okta + SSO, 124 requêtes) : 124/124 conformes.
+
 #### Remarques en rouge : variables non extraites / non résolues
 
 Le générateur audite les variables de chaque parcours. Une référence `${x}` qu'aucune variable du projet,
@@ -201,14 +220,15 @@ La vue **Runtime** reçoit aussi un onglet **K6**, après **Runtime Users** (`K6
 - `export const options = { scenarios: { <population>: { exec, executor, … } } }` : une population =
   un scénario k6 (voir le tableau « Ce qui est converti ») ;
 - `export function <population>(data)` qui appelle le parcours (choix aléatoire pondéré si la
-  population répartit plusieurs parcours), `setup()`/`teardown()` qui enchaînent les Init/End des parcours.
+  population répartit plusieurs parcours), `teardown()` qui enchaîne les End des parcours (l'Init est joué par
+  chaque VU dans la fonction `default` du parcours).
 
 L'arbre de gauche reprend le scénario : populations (charge, durée, délais de démarrage/arrêt), imports,
 fonctions, cycle de vie ; cliquer une population ou une politique surligne ses lignes, chaque bloc de
 population est teinté. Le panneau **« Explication k6 de l'élément surligné »** (`K6Docs`) décrit en termes
 génériques le concept k6 du nœud sélectionné (scénario, `options`, executor `constant-vus` / `ramping-vus` /
 `per-vu-iterations` et ses stages, `duration`/`iterations`, `startTime`/`gracefulStop`, `exec`,
-`setup()`/`teardown()`, thresholds) avec des liens cliquables vers la documentation k6 ; l'executor est lu
+`teardown()`, thresholds) avec des liens cliquables vers la documentation k6 ; l'executor est lu
 dans le code généré de la population englobante. La sélection d'une population dans la table **Populations** de NeoLoad (ou d'un
 scénario dans la liste) est reprise dans l'onglet.
 
@@ -222,6 +242,7 @@ tab | tab-kafka | tab-sql             # sélectionne l'onglet K6, K6 Kafka ou K6
 tab-userpaths                         # revient sur User Paths
 select Parcours|Actions|Tx|/api/x     # sélectionne un nœud de l'arbre NeoLoad (libellés séparés par |)
 k6select Configuration Kafka|TLS      # sélectionne un nœud de l'arbre du panneau K6 affiché
+k6validate                            # clique « Valider k6 » dans le panneau K6 affiché
 view-design | view-runtime            # clique Design / Runtime dans la navigation principale
 tab-runtime                           # sélectionne l'onglet K6 de la vue Runtime
 rtscenario Scenario_Charge            # sélectionne un scénario dans la liste NeoLoad de la vue Runtime
@@ -265,7 +286,7 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 |---|---|---|
 | **Natif GUI** (.nlp + config.zip) | `config.zip` présent, ou chemin `project.config.path` du `.nlp` | `repository.xml` + `scenario.xml` dans le ZIP |
 | **Natif, dossier** (anciennes versions) | `config/repository.xml` ou `repository.xml` à la racine | `repository.xml` + `scenario.xml` du dossier |
-| **Collaboration** (team server / git, `team.server.enabled=true`) | dossier `team/` sans `config.zip` | tous les fragments XML de `team/` (`vus/<parcours>.xml` et ses sous-dossiers, `populations/`, `servers/`, `variables/`) fusionnés en un seul document ; scénarios dans `team/scenarios/*.xml` |
+| **Collaboration** (team server / git, `team.server.enabled=true`) | dossier `team/` sans `config.zip` | tous les fragments XML de `team/` (`vus/<parcours>.xml` et ses sous-dossiers, `populations/`, `servers/`, `variables/`) fusionnés en un seul document ; un fragment peut contenir plusieurs éléments racine (une `http-page` suivie de ses `http-action`), lus par `parseFragment` ; scénarios dans `team/scenarios/*.xml` |
 | **YAML as-code** | Fichiers `.yaml`/`.yml` | Tous les YAML du répertoire |
 
 L'ordre de détection est dans `NeoLoadXmlParser.candidateStorages` : `team/` d'abord si le `.nlp` contient
@@ -279,14 +300,17 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 
 | NeoLoad | K6 |
 |---|---|
-| User Path `init` | `setup()` |
-| User Path `actions` | `default function()` |
+| User Path `init` | `function nlInit()` appelée par `default function()` au **premier tour de chaque VU** (comme NeoLoad : même cookie jar et mêmes variables que les Actions ; `setup()` k6 tournerait une seule fois dans un cookie jar séparé et perdrait la session) |
+| User Path `actions` | `default function()` (`ctx` part des variables de l'Init) |
 | User Path `end` | `teardown()` |
 | Transaction / Container | `group('name', () => { ... })` |
 | HTTP Request | `http.get()` / `http.post()` / `http.request()` |
 | Headers | `COMMON_HEADERS` + `Object.assign()` |
 | Extracteur JSONPath | `response.json('path')` |
-| Extracteur Regexp | `response.body.match(/pattern/)` |
+| Extracteur Regexp | `match()` sur le corps + les en-têtes de réponse (ou sur une variable si « extraire depuis une variable »), gabarit `$1$-$2$`, décodeurs HTML / URL / JavaScript (`jsDecoder`, fonction `decode()` intégrée) |
+| Requête de redirection (`actionType="2"`) | URL prise dans l'en-tête `Location` de la réponse précédente (`nlRedirectUrl(__nlLast, <URL enregistrée>)`) : les `code`/`state` OAuth ne sont pas rejoués figés |
+| Paramètres de requête | `parameter` = paramètres d'URL (GET, OPTIONS…) ou corps de formulaire (POST/PUT/PATCH) ; `urlPostParameter` = paramètres d'URL d'une requête avec corps (ex. `?sentry_key=`, URL S3 présignées) |
+| En-têtes `Cookie`, `Host`, `Content-Length` enregistrés | Non rejoués (sauf s'ils contiennent une variable) : le cookie jar k6 gère la session comme NeoLoad, `Host`/`Content-Length` sont recalculés depuis l'URL et le corps (indispensable quand une redirection change d'hôte) |
 | Extracteur XPath | TODO commenté + `k6/html` |
 | Assertion contains | `check(res, { 'name': r => r.body.includes('x') })` |
 | Assertion status | `check(res, { 'name': r => r.status === 200 })` |
@@ -311,7 +335,7 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 | Server | `const BASE_URL_* = __ENV.BASE_URL_* \|\| 'https://...'` |
 | Variable fichier CSV | `SharedArray` + `get_<var>()` (ligne courante), CSV copié dans `data/` |
 | Variable liste (valeurs inline) | `SharedArray` avec les lignes embarquées (valeurs Java sérialisées décodées) + `get_<var>()` |
-| Ligne courante d'une variable fichier/liste | ordre aléatoire → ligne aléatoire ; politique « par VU » → une ligne par VU ; sinon ligne suivante à chaque itération du test (`exec.scenario.iterationInTest`, partagé entre VU comme NeoLoad), utilisable aussi dans `setup()` |
+| Ligne courante d'une variable fichier/liste | ordre aléatoire → ligne aléatoire ; politique « par VU » → une ligne par VU ; sinon ligne suivante à chaque itération du test (`exec.scenario.iterationInTest`, partagé entre VU comme NeoLoad), utilisable aussi dans l'Init et `teardown()` ; colonnes placées selon leur attribut `number` |
 | Élément désactivé (`enabled="false"`) | Ignoré (NeoLoad ne l'exécute pas) ; un avertissement donne le nombre d'éléments ignorés |
 | Population (Runtime) | un scénario k6 `<population>: { exec: '<population>', … }` + `export function <population>(data)` appelant le(s) parcours (répartition pondérée) |
 | Charge constante + durée « par temps » | `executor: 'constant-vus'`, `vus`, `duration` |
@@ -509,7 +533,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 43 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
+# 49 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles
 ```
 
@@ -556,5 +580,7 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **Variables non résolues** | Signalées en rouge mais non corrigées : vérifier dans NeoLoad l'extracteur manquant (souvent présent dans un autre parcours) ou l'élément désactivé |
 | **Gros projets** | Vérifié sur un projet réel de 51 parcours / 1 900 requêtes / 15 actions Kafka (conversion CLI en 2 s, onglets K6 en moins d'une seconde par parcours). Les gros CSV (plusieurs centaines de Mo) sont copiés tels quels dans `data/` et chargés par `open()` : prévoir la mémoire côté k6 |
 | **Résultats .db** | Format binaire propriétaire NeoLoad, non lisible directement → on utilise les rapports HTML |
+| **End (par VU)** | k6 n'a pas de fin de VU : le conteneur End est joué une fois dans `teardown()`, sans la session des VU |
+| **WebSocket** | Les actions WebSocket (canal, message, push) restent commentées avec un avertissement (k6/websockets demanderait une fonction asynchrone) |
 | **Onglet K6** | Lit le projet sur disque : les modifications non enregistrées dans NeoLoad ne sont pas visibles tant que le projet n'est pas sauvegardé (⌘S) |
 | **Ollama** | Doit être lancé avant (`ollama serve`), modèle 3b limité en qualité d'analyse |

@@ -16,6 +16,10 @@ data class Request(
     val extractors: List<Extractor> = emptyList(),
     val assertions: List<Assertion> = emptyList(),
     val slaProfile: String? = null,
+    /** NeoLoad redirect request (actionType 2): its URL is the Location of the previous response. */
+    val followsRedirect: Boolean = false,
+    /** HTTP status recorded by NeoLoad for this request (used to validate a replay). */
+    val recordedStatus: Int? = null,
 )
 
 enum class HttpMethod {

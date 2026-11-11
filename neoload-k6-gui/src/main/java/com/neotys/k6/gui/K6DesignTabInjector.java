@@ -503,6 +503,9 @@ final class K6DesignTabInjector {
                     tabs.setSelectedIndex(0);
                 } else if (c.startsWith("select ")) {
                     selectInNativeTree(c.substring(7).split("\\|"));
+                } else if (c.equals("k6validate")) {
+                    K6LivePanel showing = showingPanel();
+                    if (showing != null) showing.openValidation();
                 } else if (c.startsWith("k6select ")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.selectByNames(java.util.Arrays.asList(c.substring(9).split("\\|")));

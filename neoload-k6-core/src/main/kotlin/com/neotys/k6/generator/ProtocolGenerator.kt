@@ -39,6 +39,10 @@ data class GeneratorContext(
     val issues: MutableList<ConversionIssue> = mutableListOf(),
     /** How many entries of VariableInliner.unresolved were already attributed to an element */
     var unresolvedReported: Int = 0,
+    /** The User Path has NeoLoad redirect requests: every response is kept in __nlLast */
+    val trackLastResponse: Boolean = false,
+    /** Add the recorded HTTP status as a request tag (nl_recorded) — used by the k6 validation */
+    val validationTags: Boolean = false,
     /** Variable name → User Paths of the project that extract/define it (hint for unresolved references) */
     val definedElsewhere: Map<String, List<String>> = emptyMap(),
     val requestCounter: RequestCounter = RequestCounter(),

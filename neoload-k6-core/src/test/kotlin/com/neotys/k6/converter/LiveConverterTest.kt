@@ -93,7 +93,11 @@ class LiveConverterTest {
         // Sections: Init (setup) and Actions (default function)
         assertThat(live.nodes.map { it.kind }).containsExactly("init", "actions")
         val init = live.nodes[0]
-        assertThat(lines(live.content, init).first()).startsWith("export function setup()")
+        // Init is played once per VU (same cookies/variables as the Actions), not in k6 setup()
+        assertThat(lines(live.content, init).joinToString("\n")).contains("function nlInit()")
+        assertThat(live.content).doesNotContain("export function setup()")
+        assertThat(live.content).contains("if (__nlInit === null) __nlInit = nlInit();")
+        assertThat(live.content).contains("let ctx = Object.assign({}, __nlInit);")
         assertThat(init.children.single().name).isEqualTo("GET Warmup")
 
         val actions = live.nodes[1]

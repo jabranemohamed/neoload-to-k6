@@ -30,6 +30,7 @@ class K6Generator {
         scenario: Scenario? = null,
         embedScenario: Boolean = true,
         sourceMap: Boolean = false,
+        validationTags: Boolean = false,
     ): GeneratedScript {
         val imports = ImportCollector()
         val serverResolver = ServerResolver(project.servers)
@@ -52,6 +53,8 @@ class K6Generator {
             serverResolver = serverResolver,
             sourceMap = sourceMap,
             definedElsewhere = definedElsewhere(project),
+            trackLastResponse = hasRedirectRequests(userPath),
+            validationTags = validationTags,
         )
 
         val body = K6ScriptBuilder()
@@ -69,6 +72,9 @@ class K6Generator {
         val kafkaSteps = KafkaGenerator.collectKafkaSteps(userPath)
         KafkaGenerator.generateDeclarations(kafkaSteps, body, context)
 
+        // NeoLoad redirect requests (actionType 2) take their URL from the previous response
+        if (context.trackLastResponse) generateRedirectHelper(body)
+
         // Generate SQL connections (xk6-sql) if the path runs SQL statements
         val sqlSteps = SqlGenerator.collectSqlSteps(userPath)
         SqlGenerator.generateDeclarations(sqlSteps, body, context)
@@ -81,36 +87,38 @@ class K6Generator {
             ScenarioGenerator.generate(filteredScenario, project.slaProfiles, body)
         }
 
-        // Generate setup() from User Path init
-        userPath.init?.let { init ->
-            if (init.steps.isNotEmpty()) {
-                body.emptyLine()
-                beginMarker(body, context, "init", "Init")
-                body.openBlock("export function setup()")
-                body.line("let ctx = {};")
-                generateSteps(init.steps, body, context)
-                body.line("return ctx;")
-                body.closeBlock()
-                endMarker(body, context)
-            }
+        // NeoLoad Init: played by each virtual user before its first iteration, with the same
+        // cookies and variables as the Actions (k6 setup() runs once, in its own cookie jar)
+        val hasInit = userPath.init?.steps?.isNotEmpty() == true
+        if (hasInit) {
+            body.emptyLine()
+            beginMarker(body, context, "init", "Init")
+            body.comment("NeoLoad Init: once per virtual user, before its first iteration (same cookies and variables as the Actions)")
+            body.line("let __nlInit = null;")
+            body.openBlock("function nlInit()")
+            body.line("let ctx = {};")
+            generateSteps(userPath.init!!.steps, body, context)
+            body.line("return ctx;")
+            body.closeBlock()
+            endMarker(body, context)
         }
 
         // Generate default function from User Path actions
         body.emptyLine()
         beginMarker(body, context, "actions", "Actions")
-        val hasInit = userPath.init?.steps?.isNotEmpty() == true
-        if (hasInit) {
-            body.openBlock("export default function (data)")
-        } else {
-            body.openBlock("export default function ()")
-        }
+        body.openBlock("export default function ()")
 
-        body.line("let ctx = {};")
-
-        // Cookie jar management based on session policy
+        // Cookie jar management based on session policy (a new browser for every iteration)
         if (userPath.userSession == UserSession.RESET_ON) {
             imports.needHttp()
-            body.line("http.cookieJar().clear(); // Session reset ON")
+            if (hasInit) body.line("if (__nlInit !== null) http.cookieJar().clear(); // Session reset ON (Init cookies kept on the first iteration)")
+            else body.line("http.cookieJar().clear(); // Session reset ON")
+        }
+        if (hasInit) {
+            body.line("if (__nlInit === null) __nlInit = nlInit();")
+            body.line("let ctx = Object.assign({}, __nlInit);")
+        } else {
+            body.line("let ctx = {};")
         }
 
         generateSteps(userPath.actions.steps, body, context)
@@ -296,6 +304,42 @@ class K6Generator {
      * Generates BASE_URL constants for referenced servers
      * and builds a lookup map serverUid → constant name for RequestGenerator.
      */
+    private fun hasRedirectRequests(userPath: UserPath): Boolean {
+        fun scan(steps: List<Step>): Boolean = steps.any { step ->
+            when (step) {
+                is RequestStep -> step.request.followsRedirect
+                is TransactionStep -> scan(step.transaction.steps)
+                is LoopStep -> scan(step.loop.steps)
+                is WhileStep -> scan(step.whileLoop.steps)
+                is IfStep -> scan(step.ifThenElse.then.steps) ||
+                    (step.ifThenElse.elseContainer?.let { scan(it.steps) } ?: false)
+                is SwitchStep -> step.switch.cases.any { scan(it.steps) } ||
+                    (step.switch.defaultCase?.let { scan(it.steps) } ?: false)
+                else -> false
+            }
+        }
+        return scan(userPath.init?.steps ?: emptyList()) || scan(userPath.actions.steps) ||
+            scan(userPath.end?.steps ?: emptyList())
+    }
+
+    /** Module-level last response + URL resolution of a NeoLoad redirect request (Location header). */
+    private fun generateRedirectHelper(body: K6ScriptBuilder) {
+        body.emptyLine()
+        body.comment("NeoLoad redirect requests: URL = Location header of the previous response")
+        body.line("let __nlLast;")
+        body.openBlock("function nlRedirectUrl(res, fallback)")
+        body.line("const h = (res && res.headers) || {};")
+        body.line("const loc = h['Location'] || h['location'];")
+        body.line("if (!loc || !res.status || res.status < 300 || res.status >= 400) return fallback;")
+        body.line("if (/^https?:\\/\\//i.test(loc)) return loc;")
+        body.line("const m = String(res.url || '').match(/^(https?:\\/\\/[^\\/?#]+)([^?#]*)/i);")
+        body.line("if (!m) return fallback;")
+        body.line("if (loc.startsWith('//')) return m[1].split(':')[0] + ':' + loc;")
+        body.line("if (loc.startsWith('/')) return m[1] + loc;")
+        body.line("return m[1] + (m[2] || '/').replace(/[^\\/]*$/, '') + loc;")
+        body.closeBlock()
+    }
+
     private fun generateServerConstants(
         userPath: UserPath,
         serverResolver: ServerResolver,
@@ -390,6 +434,7 @@ class K6Generator {
         // Filter out headers we don't want to deduplicate (Host varies per server, Cookie varies)
         val dedup = common.filter { (name, _) ->
             !name.equals("Host", ignoreCase = true) &&
+            !name.equals("Content-Length", ignoreCase = true) &&
             !name.equals("Cookie", ignoreCase = true) &&
             !name.equals("Referer", ignoreCase = true) &&
             !name.equals("Origin", ignoreCase = true) &&
@@ -546,6 +591,9 @@ class K6Generator {
                     }
                 }
                 context.warnings.add("Custom action '${step.type}': not supported in K6, skipped")
+                context.issues.add(ConversionIssue(IssueLevel.WARNING,
+                    "${step.type} « ${step.name ?: step.type} » non converti en k6 (élément commenté dans le script)",
+                    "custom", step.name ?: step.type))
             }
         }
     }

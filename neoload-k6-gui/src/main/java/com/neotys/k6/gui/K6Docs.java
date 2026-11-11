@@ -52,8 +52,8 @@ final class K6Docs {
             case "imports":
                 return new Entry("Imports des scripts de parcours",
                         "k6 exécute des modules JavaScript ES. Chaque parcours exporté dans <code>scripts/</code> est importé en entier "
-                                + "(<code>import * as …</code>) : sa fonction <code>default</code> est le conteneur Actions, "
-                                + "<code>setup</code>/<code>teardown</code> ses conteneurs Init/End. Les chemins sont relatifs au fichier de scénario.",
+                                + "(<code>import * as …</code>) : sa fonction <code>default</code> joue le conteneur Init "
+                                + "au premier tour de chaque VU puis le conteneur Actions, <code>teardown</code> son conteneur End. Les chemins sont relatifs au fichier de scénario.",
                         new String[]{"Modules", DOCS + "using-k6/modules/"});
             case "options":
                 return new Entry("export const options",
@@ -96,15 +96,16 @@ final class K6Docs {
                         new String[]{"Cycle de vie d'un test", DOCS + "using-k6/test-lifecycle/"});
             case "exec":
                 return new Entry("Fonction de la population « " + node.getName() + " »",
-                        "Fonction appelée par le scénario k6 de cette population (<code>exec: '…'</code>). Elle reçoit les données de "
-                                + "<code>setup()</code> et appelle la fonction <code>default</code> du script du parcours ; avec plusieurs parcours, "
+                        "Fonction appelée par le scénario k6 de cette population (<code>exec: '…'</code>). Elle appelle la fonction "
+                                + "<code>default</code> du script du parcours (Init au premier tour du VU, puis Actions) ; avec plusieurs parcours, "
                                 + "un tirage pondéré reproduit la répartition de la population NeoLoad.",
                         new String[]{"Option exec", DOCS + "using-k6/scenarios/#options"});
             case "lifecycle":
-                return new Entry("setup() / teardown()",
-                        "k6 exécute <code>setup()</code> une seule fois avant les VU et <code>teardown()</code> une fois à la fin. "
-                                + "Ici elles enchaînent les conteneurs Init et End des parcours importés. Attention : dans NeoLoad, Init et End s'exécutent "
-                                + "<i>par utilisateur virtuel</i> ; en k6 c'est une fois pour tout le test.",
+                return new Entry("teardown()",
+                        "k6 exécute <code>teardown()</code> une seule fois, à la fin du test : il enchaîne ici les conteneurs End des parcours importés. "
+                                + "Le conteneur Init, lui, est joué par chaque utilisateur virtuel avant sa première itération (dans la fonction "
+                                + "<code>default</code> du parcours), comme dans NeoLoad : la session (cookies) et les variables extraites sont "
+                                + "partagées avec les Actions. k6 n'a pas d'équivalent « par VU » pour End.",
                         new String[]{"Cycle de vie d'un test", DOCS + "using-k6/test-lifecycle/"});
             default:
                 return defaultEntry();

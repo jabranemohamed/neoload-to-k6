@@ -93,6 +93,8 @@ class K6LivePanel extends JPanel {
     private final JButton exportButton = new JButton("Exporter…");
     private final JButton copyButton = new JButton("Copier");
     private final JButton saveButton = new JButton("Enregistrer…");
+    private final JButton validateButton = new JButton("Valider k6");
+    private K6ValidationDialog validationDialog;
     private final DefaultMutableTreeNode rootNode = new DefaultMutableTreeNode("root");
     private final DefaultTreeModel treeModel = new DefaultTreeModel(rootNode);
     private final JTree tree = new JTree(treeModel);
@@ -146,6 +148,11 @@ class K6LivePanel extends JPanel {
         saveButton.setToolTipText("Enregistrer le script K6 affiché dans un fichier .js");
         saveButton.addActionListener(e -> saveScript());
         left.add(saveButton);
+        validateButton.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(46, 150, 80)));
+        validateButton.setFont(validateButton.getFont().deriveFont(Font.BOLD));
+        validateButton.setToolTipText("Valider le script k6 : chargement par k6 inspect puis une itération (1 VU), comme le « Check User Path » de NeoLoad");
+        validateButton.addActionListener(e -> openValidation());
+        left.add(validateButton);
         toolbar.add(left, BorderLayout.WEST);
 
         JPanel statusRow = new JPanel(new BorderLayout(8, 0));
@@ -611,6 +618,20 @@ class K6LivePanel extends JPanel {
         exportButton.setEnabled(enabled);
         copyButton.setEnabled(enabled);
         saveButton.setEnabled(enabled);
+        validateButton.setEnabled(enabled);
+    }
+
+    /** Opens (or brings back) the k6 validation window for the displayed User Path and starts it. */
+    void openValidation() {
+        LiveConverter.LoadedProject lp = loaded;
+        if (lp == null || projectDir == null) return;
+        List<String> paths = new ArrayList<>();
+        for (int i = 0; i < pathCombo.getItemCount(); i++) paths.add(pathCombo.getItemAt(i));
+        if (validationDialog != null) validationDialog.dispose();
+        validationDialog = new K6ValidationDialog(SwingUtilities.getWindowAncestor(this), lp.getProjectDir().toString(), paths,
+                selectedUserPath(), group -> selectByNames(Collections.singletonList(group)));
+        validationDialog.setVisible(true);
+        validationDialog.run();
     }
 
     String selectedUserPath() {

@@ -29,7 +29,12 @@ object RequestGenerator {
         val urlExpr = resolveUrlWithConstants(request, context)
 
         // Split URL and query params for encoding
-        val urlJsExpr = buildUrlExpression(urlExpr, context)
+        val recordedUrlJsExpr = buildUrlExpression(urlExpr, context)
+        // NeoLoad redirect request: the URL is the Location of the previous response (recorded URL as fallback)
+        val urlJsExpr = if (request.followsRedirect && context.trackLastResponse) {
+            builder.comment("NeoLoad redirect: follows the Location of the previous response")
+            "nlRedirectUrl(__nlLast, $recordedUrlJsExpr)"
+        } else recordedUrlJsExpr
 
         // Build params object
         val params = buildParams(request, context)
@@ -37,8 +42,13 @@ object RequestGenerator {
         // Build body
         val bodyExpr = buildBody(request, context)
 
-        // Generate the HTTP call
-        val assign = if (responseVar != null) "const $responseVar = " else ""
+        // Generate the HTTP call (the last response is kept when the path has NeoLoad redirects)
+        val assign = when {
+            responseVar != null && context.trackLastResponse -> "const $responseVar = __nlLast = "
+            responseVar != null -> "const $responseVar = "
+            context.trackLastResponse -> "__nlLast = "
+            else -> ""
+        }
 
         when (request.method) {
             HttpMethod.GET, HttpMethod.HEAD, HttpMethod.OPTIONS -> {
@@ -137,6 +147,13 @@ object RequestGenerator {
         if (request.headers.isNotEmpty()) {
             val headerEntries = request.headers.mapNotNull { header ->
                 val value = header.value ?: return@mapNotNull null
+                // Recorded cookies are not replayed: k6's cookie jar manages them per VU, like NeoLoad.
+                // A Cookie header built from NeoLoad variables is kept (explicit injection).
+                if (header.name.equals("Cookie", ignoreCase = true) && !value.contains("\${")) return@mapNotNull null
+                // Host and Content-Length come from the URL and the body (a redirect or a BASE_URL override
+                // may target another host), as NeoLoad computes them at replay time.
+                if ((header.name.equals("Host", ignoreCase = true) || header.name.equals("Content-Length", ignoreCase = true))
+                    && !value.contains("\${")) return@mapNotNull null
 
                 // Skip if this exact header is in COMMON_HEADERS
                 val commonValue = context.commonHeaders[header.name]
@@ -190,9 +207,10 @@ object RequestGenerator {
         }
 
         // Tags (use request name if available)
-        request.name?.let {
-            parts.add("tags: { name: '${escapeJs(it)}' }")
-        }
+        val tags = mutableListOf<String>()
+        request.name?.let { tags.add("name: '${escapeJs(it)}'") }
+        if (context.validationTags) request.recordedStatus?.let { tags.add("nl_recorded: '$it'") }
+        if (tags.isNotEmpty()) parts.add("tags: { ${tags.joinToString(", ")} }")
 
         return if (parts.isEmpty()) null
         else "{ ${parts.joinToString(", ")} }"

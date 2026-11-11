@@ -53,6 +53,14 @@ object ExtractorGenerator {
             when (ext.decode) {
                 DecodeType.HTML -> builder.line("ctx.$varName = ctx.$varName ? ctx.$varName.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"') : ctx.$varName;")
                 DecodeType.URL -> builder.line("ctx.$varName = ctx.$varName ? decodeURIComponent(ctx.$varName) : ctx.$varName;")
+                DecodeType.CUSTOM -> {
+                    // NeoLoad custom decoder: `function decode(encodedValue) {...}` applied to the extracted value
+                    builder.comment("NeoLoad custom decoder of '${ext.name}'")
+                    builder.line("ctx.$varName = ctx.$varName == null ? ctx.$varName : (function () {")
+                    for (line in (ext.jsDecoder ?: "function decode(v) { return v; }").trimIndent().lines()) builder.line("  $line")
+                    builder.line("  return decode;")
+                    builder.line("})()(ctx.$varName);")
+                }
                 null -> {}
             }
         }
@@ -104,17 +112,17 @@ object ExtractorGenerator {
             // extracted from several requests in one scope (let redeclaration is illegal)
             val tmp = "${varName}_$responseVar"
             if (ext.matchNumber > 1) {
-                builder.line("let ${tmp}Matches = String($responseVar.body || '').matchAll(/${escapeJsRegex(pattern)}/g);")
+                builder.line("let ${tmp}Matches = ${subject(ext, responseVar, context)}.matchAll(/${escapeJsRegex(pattern)}/g);")
                 builder.line("let ${tmp}All = [...${tmp}Matches];")
-                builder.line("ctx.$varName = ${tmp}All.length >= ${ext.matchNumber} ? (${tmp}All[${ext.matchNumber - 1}][1] || ${tmp}All[${ext.matchNumber - 1}][0]) : $defaultExpr;")
+                builder.line("ctx.$varName = ${tmp}All.length >= ${ext.matchNumber} ? ${template(ext, "${tmp}All[${ext.matchNumber - 1}]")} : $defaultExpr;")
             } else if (ext.matchNumber == 0) {
                 // NeoLoad occurrence 0 = a random occurrence
-                builder.line("let ${tmp}All = [...String($responseVar.body || '').matchAll(/${escapeJsRegex(pattern)}/g)];")
+                builder.line("let ${tmp}All = [...${subject(ext, responseVar, context)}.matchAll(/${escapeJsRegex(pattern)}/g)];")
                 builder.line("let ${tmp}Pick = ${tmp}All.length ? ${tmp}All[Math.floor(Math.random() * ${tmp}All.length)] : null; // random occurrence (NeoLoad)")
-                builder.line("ctx.$varName = ${tmp}Pick ? (${tmp}Pick[1] || ${tmp}Pick[0]) : $defaultExpr;")
+                builder.line("ctx.$varName = ${tmp}Pick ? ${template(ext, "${tmp}Pick")} : $defaultExpr;")
             } else {
-                builder.line("let ${tmp}Match = String($responseVar.body || '').match(/${escapeJsRegex(pattern)}/);")
-                builder.line("ctx.$varName = ${tmp}Match ? (${tmp}Match[1] || ${tmp}Match[0]) : $defaultExpr;")
+                builder.line("let ${tmp}Match = ${subject(ext, responseVar, context)}.match(/${escapeJsRegex(pattern)}/);")
+                builder.line("ctx.$varName = ${tmp}Match ? ${template(ext, "${tmp}Match")} : $defaultExpr;")
             }
         } catch (e: Exception) {
             context.warnings.add("Extractor '${ext.name}': invalid regex pattern '$pattern'")
@@ -123,6 +131,34 @@ object ExtractorGenerator {
             context.issues.add(ConversionIssue(IssueLevel.ERROR,
                 "Variable '${ext.name}' non extraite : expression régulière invalide « $pattern »", "request", requestName, ext.name))
         }
+    }
+
+    /**
+     * Text searched by a regexp extractor: the value of a NeoLoad variable (extract from variable),
+     * otherwise the response body followed by its headers — NeoLoad extractors also match headers,
+     * e.g. the Location of a 302 redirect.
+     */
+    private fun subject(ext: Extractor, responseVar: String, context: GeneratorContext): String {
+        ext.fromVariable?.let { v -> return context.variableInliner.resolveString("\${$v}").toJsLiteral() }
+        return "(String($responseVar.body || '') + '\\n' + Object.entries($responseVar.headers || {}).map(([k, v]) => k + ': ' + v).join('\\n'))"
+    }
+
+    /**
+     * Value built from a regexp match with NeoLoad's template: `$1$` = group 1, `$0$` = whole match,
+     * other text is literal (e.g. `$1$-$2$`). Without a template, group 1 (or the whole match).
+     */
+    private fun template(ext: Extractor, match: String): String {
+        val t = ext.template?.takeIf { it.isNotBlank() } ?: return "($match[1] || $match[0])"
+        if (t == "$1$") return "($match[1] || $match[0])"
+        val parts = mutableListOf<String>()
+        var last = 0
+        for (m in Regex("""\$(\d+)\$""").findAll(t)) {
+            if (m.range.first > last) parts.add("'${escapeJs(t.substring(last, m.range.first))}'")
+            parts.add("($match[${m.groupValues[1]}] || '')")
+            last = m.range.last + 1
+        }
+        if (last < t.length) parts.add("'${escapeJs(t.substring(last))}'")
+        return if (parts.isEmpty()) "($match[1] || $match[0])" else "(" + parts.joinToString(" + ") + ")"
     }
 
     private fun generateXPath(

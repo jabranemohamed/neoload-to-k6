@@ -74,6 +74,50 @@ class NeoLoadXmlParserTest {
     }
 
     @Test
+    fun `URL parameters and form parameters follow the NeoLoad request type`() {
+        val dir = tempDir.resolve("Params")
+        Files.createDirectories(dir)
+        dir.resolve("Params.nlp").writeText("project.name=Params\nproject.config.path=repository.xml\n")
+        dir.resolve("repository.xml").writeText("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <repository>
+              <http-server hostname="api.example.com" port="443" ssl="true" uid="api"/>
+              <virtual-user errorPolicy="DO_NOTHING" failedAssertionPolicy="DO_NOTHING" type="LEGACY" uid="P">
+                <actions-container element-number="1" execution-type="0" weightsEnabled="false">
+                  <weighted-embedded-action uid="get"/>
+                  <weighted-embedded-action uid="sentry"/>
+                  <weighted-embedded-action uid="form"/>
+                  <weighted-embedded-action uid="options"/>
+                </actions-container>
+              </virtual-user>
+              <http-action actionType="1" method="GET" name="get" path="/folders" postType="6" serverUid="api" uid="get">
+                <parameter name="type_id" value="2"/>
+              </http-action>
+              <http-action actionType="1" method="POST" name="sentry" path="/api/412/envelope/" postType="4" serverUid="api" uid="sentry">
+                <urlPostParameter name="sentry_version" value="7"/>
+                <urlPostParameter name="sentry_key" value="abc"/>
+                <textPostContent><![CDATA[{"event_id":"1"}]]></textPostContent>
+              </http-action>
+              <http-action actionType="1" method="POST" name="form" path="/login" postType="1" serverUid="api" uid="form">
+                <parameter name="req" value="r1"/>
+                <parameter name="client_id" value="c1"/>
+              </http-action>
+              <http-action actionType="1" method="OPTIONS" name="options" path="/upload.csv" postType="6" serverUid="api" uid="options">
+                <parameter name="X-Amz-Date" value="20261022T151146Z"/>
+              </http-action>
+            </repository>
+        """.trimIndent())
+
+        val requests = NeoLoadXmlParser().parse(dir).project.userPaths.single().actions.steps.map { (it as RequestStep).request }
+        assertThat(requests.map { it.url to it.body }).containsExactly(
+            "/folders?type_id=2" to null,
+            "/api/412/envelope/?sentry_version=7&sentry_key=abc" to "{\"event_id\":\"1\"}",
+            "/login" to "req=r1&client_id=c1",
+            "/upload.csv?X-Amz-Date=20261022T151146Z" to null,
+        )
+    }
+
+    @Test
     fun `should read jsonpath, loop count and assertion patterns from the native format`() {
         val result = NeoLoadXmlParser().parse(writeNativeProject())
         val userPath = result.project.userPaths.single()
@@ -103,6 +147,11 @@ class NeoLoadXmlParserTest {
         val file = result.project.variables.filterIsInstance<FileVariable>().single()
         assertThat(file.path).isEqualTo("variables/users.csv")
         assertThat(file.columnNames).containsExactly("login", "pwd")
+
+        // columns are placed by their number, not by their order in the XML
+        val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(org.xml.sax.InputSource(java.io.StringReader(
+            "<variable-file name='u'><column name='Email' number='0'/><column name='MAIA' number='1'/><column name='Nom' number='3'/><column name='Password' number='2'/><column name='Extra' number='5'/></variable-file>")))
+        assertThat(NeoLoadXmlParser().columnsByNumber(doc.documentElement)).containsExactly("Email", "MAIA", "Password", "Nom", "column5", "Extra")
     }
 
     @Test
