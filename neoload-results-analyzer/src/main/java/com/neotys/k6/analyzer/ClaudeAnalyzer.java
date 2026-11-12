@@ -102,18 +102,28 @@ public class ClaudeAnalyzer {
 
             // model field holds the claude binary path
             String claudePath = model;
+            if (claudePath == null || claudePath.isBlank()) {
+                onError.accept("Claude Code introuvable : installez-le (commande claude) ou définissez CLAUDE_CODE_PATH");
+                return;
+            }
 
-            // Use bash wrapper to ensure clean environment and pipe prompt via stdin
-            String bashCmd = String.format(
-                    "unset CLAUDECODE CLAUDE_CODE MCP_SESSION_ID; cat '%s' | '%s' --print --output-format text",
-                    tempFile.getAbsolutePath(), claudePath
-            );
+            // Launched directly (no shell): works on macOS, Linux and Windows. The prompt goes through stdin.
+            boolean windows = System.getProperty("os.name", "").toLowerCase().contains("win");
+            java.util.List<String> cmd = new java.util.ArrayList<>();
+            String lower = claudePath.toLowerCase();
+            if (windows && (lower.endsWith(".cmd") || lower.endsWith(".bat"))) { cmd.add("cmd"); cmd.add("/c"); }
+            cmd.add(claudePath);
+            cmd.add("--print");
+            cmd.add("--output-format");
+            cmd.add("text");
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            pb.redirectInput(tempFile);
 
-            ProcessBuilder pb = new ProcessBuilder("/bin/bash", "-c", bashCmd);
-
-            String path = pb.environment().getOrDefault("PATH", "/usr/bin");
-            if (!path.contains("/usr/local/bin")) {
-                pb.environment().put("PATH", "/usr/local/bin:/opt/homebrew/bin:" + path);
+            if (!windows) {
+                String path = pb.environment().getOrDefault("PATH", "/usr/bin");
+                if (!path.contains("/usr/local/bin")) {
+                    pb.environment().put("PATH", "/usr/local/bin:/opt/homebrew/bin:" + path);
+                }
             }
             // Remove env vars that signal we're inside a Claude session
             pb.environment().remove("CLAUDECODE");
@@ -121,7 +131,7 @@ public class ClaudeAnalyzer {
             pb.environment().remove("MCP_SESSION_ID");
             pb.redirectErrorStream(true);
 
-            System.out.println("[Analyzer] Launching Claude Code via bash: " + claudePath);
+            System.out.println("[Analyzer] Launching Claude Code: " + String.join(" ", cmd));
 
             Process process = pb.start();
 

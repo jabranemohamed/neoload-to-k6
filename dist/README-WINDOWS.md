@@ -74,7 +74,9 @@ Le plugin a été développé et testé sur macOS. Sous Windows :
 - **Détection du projet ouvert** : titre de la fenêtre NeoLoad puis liste des projets récents
   (`%USERPROFILE%\.neotys\neoload\<version>\conf\controller_user.properties` ou `%APPDATA%\Neotys\NeoLoad\<version>\...`).
   Si le projet n'est pas trouvé, le choisir dans le dialogue d'export.
-- **Analyse des résultats avec Claude Code** (plugin 2) : lance `claude` via `/bin/bash`, chemin qui n'existe pas
-  sous Windows : ce moteur ne marchera pas tel quel. Ollama et la Claude API (clé) n'en dépendent pas.
+- **Analyse des résultats avec Claude Code** (plugin 2) : `claude` est lancé directement (sans shell, `cmd /c` pour
+  `claude.cmd`), le prompt passe par l'entrée standard ; la commande est cherchée comme pour la corrélation
+  (`CLAUDE_CODE_PATH`, PATH, `%USERPROFILE%\.local\bin\claude.exe`, `%APPDATA%\npm\claude.cmd`…).
+  Vérifié sur macOS avec un faux `claude`, pas encore sous Windows.
 - **Corrélation avec Claude** : `verify.sh` demande `sh` (Git Bash).
 - Le canal de debug (`%USERPROFILE%\.neotys\neoload-k6-cmd.request`) fonctionne de la même façon.

@@ -214,16 +214,10 @@ public class NeoLoadGuiInjector {
     }
 
     static String detectClaudeCode() {
-        String[] paths = {"/usr/local/bin/claude", "/opt/homebrew/bin/claude",
-                System.getProperty("user.home") + "/.local/bin/claude"};
-        for (String p : paths) {
-            if (new java.io.File(p).canExecute()) {
-                NeoLoadK6Agent.log("Claude Code found at: " + p);
-                return p;
-            }
-        }
-        NeoLoadK6Agent.log("Claude Code not found");
-        return null;
+        // macOS, Linux and Windows (claude.exe, %APPDATA%\\npm\\claude.cmd...), CLAUDE_CODE_PATH, PATH, login shell
+        String p = com.neotys.k6.ai.ClaudeCodeLocator.find(null);
+        NeoLoadK6Agent.log(p != null ? "Claude Code found at: " + p : "Claude Code not found");
+        return p;
     }
 
     private static void launchAnalyzerClaudeCode(String resultPath) {
