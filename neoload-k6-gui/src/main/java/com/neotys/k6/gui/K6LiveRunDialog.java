@@ -10,7 +10,6 @@ import java.awt.event.MouseAdapter;
 import java.awt.event.MouseEvent;
 import java.awt.event.WindowAdapter;
 import java.awt.event.WindowEvent;
-import java.awt.geom.Path2D;
 import java.net.URI;
 import java.util.*;
 import java.util.List;
@@ -126,9 +125,6 @@ class K6LiveRunDialog extends JDialog {
     private static final Color KO = new Color(198, 40, 40);
     private static final Color ACCENT = new Color(30, 110, 200);
     private static final Color MUTED = new Color(110, 110, 110);
-    private static final Color C_VUS = new Color(55, 138, 221);
-    private static final Color C_RPS = new Color(29, 158, 117);
-    private static final Color C_P95 = new Color(216, 90, 48);
 
     private final K6ScenarioRunner.Run run;
     private final K6ScenarioRunner.Prepared prepared;
@@ -140,7 +136,8 @@ class K6LiveRunDialog extends JDialog {
     private final JLabel clock = new JLabel(" ");
     private final JButton stopButton = new JButton("Arrêter");
     private final JLabel kVus = kpiValue(), kRps = kpiValue(), kAvg = kpiValue(), kP95 = kpiValue(), kErr = kpiValue(), kIt = kpiValue();
-    private final Chart chart = new Chart();
+    private final K6LineChart chart = new K6LineChart();
+    private final JButton resultButton = new JButton("Voir dans Results");
     private final JTabbedPane tabs = new JTabbedPane();
     private final RowsModel popModel = new RowsModel("Population", "Parcours", "Itérations", "Requêtes", "Erreurs");
     private final RowsModel txModel = new RowsModel("Transaction (group)", "Nombre", "Moy. (ms)", "p95 (ms)", "Max (ms)", "Erreurs");
@@ -217,7 +214,14 @@ class K6LiveRunDialog extends JDialog {
 
         JButton close = new JButton("Fermer");
         close.addActionListener(e -> closeWindow());
+        resultButton.setToolTipText("Ouvrir le résultat enregistré de ce run dans l'onglet K6 de la vue Results");
+        resultButton.setEnabled(false);
+        resultButton.addActionListener(e -> {
+            String id = run.snapshot().getResultId();
+            if (id != null) K6ResultsTabInjector.showResult(id);
+        });
         JPanel south = new JPanel(new FlowLayout(FlowLayout.RIGHT, 8, 0));
+        south.add(resultButton);
         south.add(close);
         content.add(south, BorderLayout.SOUTH);
 
@@ -325,6 +329,7 @@ class K6LiveRunDialog extends JDialog {
         }
         slaModel.set(sla);
 
+        resultButton.setEnabled(s.getResultId() != null);
         if (run.getFinished() && timer.isRunning()) {
             // last refresh: the k6 summary is in the log
             timer.stop();
@@ -406,95 +411,6 @@ class K6LiveRunDialog extends JDialog {
         @Override public Class<?> getColumnClass(int c) {
             for (Object[] row : rows) if (row[c] != null) return row[c].getClass();
             return Object.class;
-        }
-    }
-
-    /** VUs and requests/s (left axis) and p95 in ms (right axis), one point per second. */
-    private static final class Chart extends JPanel {
-        private List<K6ScenarioRunner.Point> points = Collections.emptyList();
-
-        Chart() { setBackground(Color.WHITE); setBorder(BorderFactory.createLineBorder(new Color(225, 225, 225))); }
-
-        void setPoints(List<K6ScenarioRunner.Point> p) { points = p; repaint(); }
-
-        @Override
-        protected void paintComponent(Graphics g0) {
-            super.paintComponent(g0);
-            Graphics2D g = (Graphics2D) g0.create();
-            g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
-            int left = 44, right = 56, top = 22, bottom = 22;
-            int w = getWidth() - left - right, h = getHeight() - top - bottom;
-            g.setFont(getFont().deriveFont(10f));
-            legend(g, left, 14);
-            if (w <= 10 || h <= 10) { g.dispose(); return; }
-            double maxL = 1, maxR = 1;
-            long maxT = 10;
-            for (K6ScenarioRunner.Point p : points) {
-                maxL = Math.max(maxL, Math.max(p.getVus(), p.getRps()));
-                maxR = Math.max(maxR, p.getP95Ms());
-                maxT = Math.max(maxT, p.getSecond());
-            }
-            maxL = nice(maxL);
-            maxR = nice(maxR);
-            g.setColor(new Color(235, 235, 235));
-            for (int i = 0; i <= 4; i++) {
-                int y = top + h - h * i / 4;
-                g.drawLine(left, y, left + w, y);
-                g.setColor(MUTED);
-                g.drawString(fmtNum(maxL * i / 4), 4, y + 4);
-                g.drawString(fmtNum(maxR * i / 4) + " ms", left + w + 4, y + 4);
-                g.setColor(new Color(235, 235, 235));
-            }
-            g.setColor(MUTED);
-            for (int i = 0; i <= 5; i++) {
-                long t = maxT * i / 5;
-                g.drawString(fmt(t), left + (int) (w * i / 5.0) - 14, top + h + 15);
-            }
-            if (points.isEmpty()) {
-                g.drawString("En attente des premières mesures…", left + w / 2 - 80, top + h / 2);
-                g.dispose();
-                return;
-            }
-            line(g, C_VUS, left, top, w, h, maxT, maxL, 0);
-            line(g, C_RPS, left, top, w, h, maxT, maxL, 1);
-            line(g, C_P95, left, top, w, h, maxT, maxR, 2);
-            g.dispose();
-        }
-
-        private void line(Graphics2D g, Color c, int left, int top, int w, int h, long maxT, double max, int which) {
-            Path2D path = new Path2D.Double();
-            boolean first = true;
-            for (K6ScenarioRunner.Point p : points) {
-                double v = which == 0 ? p.getVus() : which == 1 ? p.getRps() : p.getP95Ms();
-                if (which == 2 && v <= 0) continue;
-                double x = left + w * (double) p.getSecond() / maxT;
-                double y = top + h - h * Math.min(1, v / max);
-                if (first) { path.moveTo(x, y); first = false; } else path.lineTo(x, y);
-            }
-            g.setColor(c);
-            g.setStroke(new BasicStroke(1.8f));
-            g.draw(path);
-        }
-
-        private void legend(Graphics2D g, int x, int y) {
-            Object[][] items = {{C_VUS, "VU actifs"}, {C_RPS, "Requêtes/s"}, {C_P95, "p95 (ms, axe de droite)"}};
-            for (Object[] it : items) {
-                g.setColor((Color) it[0]);
-                g.fillRect(x, y - 4, 12, 3);
-                g.setColor(MUTED);
-                g.drawString((String) it[1], x + 16, y);
-                x += 30 + g.getFontMetrics().stringWidth((String) it[1]);
-            }
-        }
-
-        private static double nice(double v) {
-            double p = Math.pow(10, Math.floor(Math.log10(v)));
-            for (double m : new double[]{1, 2, 2.5, 5, 10}) if (v <= m * p) return m * p;
-            return 10 * p;
-        }
-
-        private static String fmtNum(double v) {
-            return v == Math.floor(v) ? String.valueOf((long) v) : String.format(Locale.ROOT, "%.1f", v);
         }
     }
 

@@ -295,6 +295,25 @@ scénario), think times, SLA, tableau de bord web k6 ; binaire k6 et `--env` vie
 Vérifié sur SMK, scénario **TU** à 10 % (5 VU sur 15), 60 s : courbes, populations et transactions en direct, arrêt
 automatique ; aucune itération n'est terminée en 1 min car l'Init SSO avec think times dure plus longtemps.
 
+#### Onglet « K6 » de la vue Results (résultats des runs k6)
+
+Chaque run lancé par « Lancer » est enregistré à la fin (`K6RunResults.save`, appelé par `K6ScenarioRunner.Run` quand
+un dossier de résultats lui est passé) dans `~/.neotys/k6-results/<dossier du projet>/<yyyyMMdd-HHmmss>_<scénario>/` —
+**hors du projet NeoLoad**, rien n'arrive dans son dépôt : `result.json` (métadonnées, totaux, statistiques **exactes**
+par transaction min/moy/p50/p90/p95/p99/max recalculées sur toutes les mesures de `--out json`, erreurs, seuils,
+populations, série par seconde, cibles, commande), `k6.log` et `k6-run.json.gz` (sortie brute, relue pour les courbes
+d'une transaction : `K6RunResults.transactionSeries`). La fenêtre d'exécution propose « Voir dans Results ».
+
+`K6ResultsTabInjector` ajoute l'onglet **K6** après « Details » (onglets de NeoLoad repérés par Values/Graphs/Summary) ;
+`K6ResultsPanel` : liste « Résultat k6 » (rafraîchie toutes les 2 s si un run est ajouté ou supprimé), Actualiser,
+Comparer…, HTML… (rapport autonome `K6RunResults.html` avec courbe SVG), Analyse IA (résultat converti en
+`ResultsData` et envoyé au plugin d'analyse via `AnalyzerLauncher.launchWithClaudeCode(ResultsData, …)`), Renommer…,
+Supprimer (confirmation, efface le dossier), Dossier ; onglets **Résumé** (verdict, raison, charge, options, cibles,
+indicateurs, 5 transactions les plus lentes, populations, seuils), **Valeurs** (table triable + export CSV),
+**Graphiques** (`K6LineChart` : VU, requêtes/s, p95, moyenne, erreurs/s, tout le test ou une transaction),
+**Erreurs**, **Seuils (SLA)**, **Journal k6**, **Comparaison** (run de référence : par défaut le run précédent du même
+scénario ; Δ moyenne, p95, erreurs, débit ; écart de p95 par transaction, « nouvelle » / « absente »).
+
 #### Canal de debug (sans piloter l'écran)
 
 Le plugin lit toutes les 2 s le fichier `~/.neotys/neoload-k6-cmd.request` (une commande par ligne, le
@@ -316,6 +335,9 @@ rtselect Pop_Clients|Charge constante # sélectionne un nœud de l'arbre de l'on
 rtset load=10 max=60s think=true      # options du lancement local (en mémoire seulement, non enregistrées)
 rtrun | rtrun-confirm                 # « Lancer » sans / avec la confirmation (rtrun : canal de debug uniquement)
 rtstop | rttab Transactions           # arrête le run, choisit un onglet de la fenêtre d'exécution
+view-results ; tab-results            # vue Results puis son onglet K6
+rsselect 0 | rsref 1 | rstab Valeurs  # choisit un résultat, le run de référence, un onglet
+rsscope "01_Page login › /login"      # périmètre de l'onglet Graphiques (une transaction)
 capture                               # écrit ~/.neotys/neoload-k6-capture.png (fenêtre + boîtes de dialogue ouvertes)
 ```
 
@@ -583,6 +605,9 @@ neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 ├── K6RuntimeTabInjector.java   # Onglet K6 dans le JTabbedPane Runtime + sync liste scénarios / table populations
 ├── K6ScenarioPanel.java        # Panneau Runtime : combo scénario, arbre populations/politiques, fichier de scénario k6, « Lancer »
 ├── K6LiveRunDialog.java        # Exécution k6 locale en direct : indicateurs, courbe, populations, transactions, erreurs, seuils
+├── K6LineChart.java            # Courbe Swing (VU, req/s, p95, moyenne, erreurs/s) partagée par l'exécution et les résultats
+├── K6ResultsTabInjector.java   # Onglet K6 dans la vue Results
+├── K6ResultsPanel.java         # Résultats k6 : Résumé, Valeurs, Graphiques, Erreurs, Seuils, Journal, Comparaison
 ├── K6LivePanel.java            # Panneau : combo parcours, arbre NeoLoad, code K6, avertissements
 ├── K6CheckUserPathDialog.java  # « Check User Path K6 » : arbre, requêtes jouées, requête/réponse/variables/code
 ├── K6CheckOptionsDialog.java   # Options : binaire, --env, itérations, think times, ressources statiques ignorées
@@ -605,7 +630,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 54 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
+# 55 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles
 ```
 
@@ -683,6 +708,9 @@ population Kafka (échec attendu sans binaire xk6-kafka).
 - Swing : un `JDialog` jamais affiché n'est pas `isDisplayable()` — tester `isVisible()` pour savoir s'il faut le remplir.
   Une exception dans l'action d'un `javax.swing.Timer` (coalescent) bloque ses déclenchements suivants : toujours
   l'attraper ; ne jamais envoyer `fireTableRowsUpdated` sur un tableau vide trié (`IndexOutOfBoundsException`).
+- NeoLoad peut remplacer sa fenêtre principale pendant le chargement du projet : `K6DesignTabInjector.ensure()` suit la
+  fenêtre « NeoLoad » visible et réinstalle les onglets. Une capture « figée » sur un ancien écran vient de là ou d'une
+  boîte de dialogue native en attente (projet copié sous /private/tmp, demande d'enregistrement à la fermeture).
 - Lancement local : la durée max passe par l'API REST (`PATCH /v1/status`) et non par `--duration` (qui remplacerait
   tous les scénarios k6) ; la charge est réduite dans le modèle (`K6ScenarioRunner.scale`) avant génération.
 - Sortie console de k6 : `--console-output` écrit du logfmt dont `msg="…"` est une chaîne Go échappée (y compris

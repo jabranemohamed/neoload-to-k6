@@ -471,11 +471,12 @@ class K6ScenarioPanel extends JPanel {
         final K6LiveRunDialog[] holder = new K6LiveRunDialog[1];
         com.neotys.k6.validate.K6ScenarioRunner.Run run;
         try {
+            String project = projectDir;
             run = runner.start(p, o, line -> {
                 K6LiveRunDialog d = holder[0];
                 if (d != null) d.appendLog(line); else early.add(line);
                 return kotlin.Unit.INSTANCE;
-            });
+            }, K6ResultsPanel.resultsRoot(project), java.nio.file.Paths.get(project).getFileName().toString());
         } catch (Throwable ex) {
             NeoLoadK6Agent.log("K6 runtime tab: k6 run failed to start: " + ex);
             setStatus("k6 n'a pas pu démarrer : " + ex.getMessage(), true);

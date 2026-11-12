@@ -36,6 +36,23 @@ public class AnalyzerLauncher {
     }
 
     /**
+     * Launch with Claude Code CLI on results that are already loaded (e.g. a k6 run saved by the plugin).
+     */
+    public static void launchWithClaudeCode(ResultsData results, String claudePath) throws Exception {
+        stopServer();
+        int port = DEFAULT_PORT;
+        for (int attempt = 0; attempt < 10; attempt++) {
+            try {
+                server = new LocalWebServer(port);
+                server.start(results, ClaudeAnalyzer.claudeCode(claudePath));
+                break;
+            } catch (java.net.BindException e) { port++; server = null; }
+        }
+        if (server == null) throw new RuntimeException("No available port");
+        openBrowser(port);
+    }
+
+    /**
      * Launch with Gemini (Google, fast, free).
      */
     public static void launchWithGemini(Path resultDir, String apiKey) throws Exception {

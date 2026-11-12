@@ -41,6 +41,21 @@ class K6ScenarioRunnerTest {
     }
 
     @Test
+    fun `computes exact percentiles per transaction from the raw k6 output`() {
+        val line = { g: String, v: Double, ok: Boolean ->
+            """{"metric":"http_req_duration","type":"Point","data":{"time":"2026-11-12T10:00:00.000+01:00","value":$v,"tags":{"group":"::$g","expected_response":"$ok"}}}"""
+        }
+        val lines = (1..100).map { line("01 - Login", it.toDouble(), it != 50) } + line("02 - Liste", 7.0, true)
+        val stats = K6RunResults.transactionStats(lines.asSequence())
+        val login = stats.first { it.name == "01 - Login" }
+        assertThat(listOf(login.count, login.errors)).containsExactly(100L, 1L)
+        assertThat(listOf(login.minMs, login.p50Ms, login.p90Ms, login.p95Ms, login.p99Ms, login.maxMs))
+            .containsExactly(1.0, 50.0, 90.0, 95.0, 99.0, 100.0)
+        assertThat(login.avgMs).isEqualTo(50.5)
+        assertThat(stats.map { it.name }).containsExactly("01 - Login", "02 - Liste")
+    }
+
+    @Test
     fun `reads the thresholds of a generated scenario file`() {
         val content = """
             export const options = {
@@ -118,7 +133,8 @@ class K6ScenarioRunnerTest {
             assertThat(prepared.scenarioContent).contains("vus: 2,")
 
             val log = StringBuilder()
-            val run = runner.start(prepared, options) { synchronized(log) { log.appendLine(it) } }
+            val results = tempDir.resolve("results")
+            val run = runner.start(prepared, options, { line: String -> synchronized(log) { log.appendLine(line) }; Unit }, results, "Run")
             val deadline = System.currentTimeMillis() + 90_000
             while (!run.finished && System.currentTimeMillis() < deadline) Thread.sleep(250)
             val s = run.snapshot()
@@ -142,6 +158,28 @@ class K6ScenarioRunnerTest {
             assertThat(s.vus).isEqualTo(0)
             Thread.sleep(1500)
             assertThat(run.snapshot().elapsedSeconds).isEqualTo(s.elapsedSeconds)
+
+            // the result is saved for the Results K6 tab, with exact per-transaction statistics
+            assertThat(s.resultId).withFailMessage(log.toString()).isNotNull()
+            val saved = K6RunResults.list(results).single()
+            assertThat(saved.id).isEqualTo(s.resultId)
+            assertThat(saved.scenario).isEqualTo("Local")
+            assertThat(saved.ending).isEqualTo("max-duration")
+            assertThat(saved.loadPercent).isEqualTo(20)
+            assertThat(saved.points).isNotEmpty()
+            val tx = saved.transactions.single { it.name == "01 - Home" }
+            assertThat(tx.count).isEqualTo(home.count)
+            assertThat(tx.errors).isGreaterThan(0)
+            assertThat(tx.minMs).isLessThanOrEqualTo(tx.p50Ms)
+            assertThat(tx.p50Ms).isLessThanOrEqualTo(tx.p95Ms)
+            assertThat(tx.p95Ms).isLessThanOrEqualTo(tx.maxMs)
+            assertThat(K6RunResults.log(results, saved.id)).contains("k6 run")
+            assertThat(K6RunResults.transactionSeries(results, saved.id, "01 - Home")).isNotEmpty()
+            assertThat(K6RunResults.html(saved)).contains("01 - Home").contains("<svg").contains("Résultat k6 — Local")
+            assertThat(K6RunResults.rename(results, saved.id, "Run de référence").label).isEqualTo("Run de référence")
+            assertThat(K6RunResults.list(results).single().name).isEqualTo("Run de référence")
+            K6RunResults.delete(results, saved.id)
+            assertThat(K6RunResults.list(results)).isEmpty()
         } finally {
             server.stop(0)
         }

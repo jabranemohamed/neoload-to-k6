@@ -213,7 +213,7 @@ public class NeoLoadGuiInjector {
         dialog.setVisible(true);
     }
 
-    private static String detectClaudeCode() {
+    static String detectClaudeCode() {
         String[] paths = {"/usr/local/bin/claude", "/opt/homebrew/bin/claude",
                 System.getProperty("user.home") + "/.local/bin/claude"};
         for (String p : paths) {

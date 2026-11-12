@@ -96,6 +96,8 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
         val stoppedByUser: Boolean,
         val stoppedAtMaxDuration: Boolean,
         val error: String?,
+        /** Id of the saved result (Results K6 tab) once the run is over, if it was saved. */
+        val resultId: String? = null,
     )
 
     // ------------------------------------------------------------------ preparation
@@ -167,6 +169,9 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
         val prepared: Prepared,
         private val options: Options,
         private val onLog: (String) -> Unit,
+        /** Where the result is saved at the end (null = not saved). */
+        private val resultsRoot: Path?,
+        private val projectName: String,
     ) {
         private val mapper = ObjectMapper()
         private val http: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()
@@ -179,6 +184,9 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
         @Volatile private var state = State.PREPARING
         @Volatile private var exitCode: Int? = null
         @Volatile private var endedAt: Long? = null
+        @Volatile private var resultId: String? = null
+        private val fullLog = ArrayList<String>()
+        private var command: List<String> = emptyList()
         @Volatile private var stoppedByUser = false
         @Volatile private var stoppedAtMax = false
         @Volatile private var error: String? = null
@@ -208,7 +216,10 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
                 "--address", "localhost:$port", "--out", "json=$jsonOut")
             options.env.forEach { (k, v) -> cmd += listOf("--env", "$k=$v") }
             cmd += prepared.scenarioFile.toString()
-            onLog("$ " + cmd.joinToString(" ") { if (it.contains(' ')) "'$it'" else it })
+            command = cmd.toList()
+            val shown = "$ " + cmd.joinToString(" ") { if (it.contains(' ')) "'$it'" else it }
+            synchronized(output) { fullLog += shown }
+            onLog(shown)
             val pb = ProcessBuilder(cmd).directory(prepared.scenarioFile.parent.toFile()).redirectErrorStream(true)
             pb.environment()["K6_NO_USAGE_REPORT"] = "true"
             if (options.webDashboard) pb.environment()["K6_WEB_DASHBOARD"] = "true"
@@ -217,7 +228,10 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
             Thread({
                 process.inputStream.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
-                        synchronized(output) { output.addLast(line); if (output.size > 400) output.removeFirst() }
+                        synchronized(output) {
+                            output.addLast(line); if (output.size > 400) output.removeFirst()
+                            if (fullLog.size < 200_000) fullLog += line
+                        }
                         onLog(line)
                     }
                 }
@@ -252,6 +266,16 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
                     ?: K6Validator.firstError(log)?.let { "k6 : $it" }
                     ?: "k6 s'est arrêté avec le code $exitCode (voir le journal k6)"
             }
+            val root = resultsRoot
+            if (root != null) {
+                Thread.sleep(500) // let the output thread read the k6 summary
+                runCatching {
+                    val log = synchronized(output) { fullLog.toList() }
+                    resultId = K6RunResults.save(root, projectName, prepared, options, snapshot(), started, jsonOut, log, command).fileName.toString()
+                }.onFailure { onLog("--- Résultat non enregistré : $it ---") }
+                resultId?.let { onLog("--- Résultat enregistré : $root/$it ---") }
+            }
+            saved = true
         }
 
         private fun scriptsText(): String = runCatching {
@@ -384,7 +408,10 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
             requestStop()
         }
 
-        val finished: Boolean get() = state == State.FINISHED || state == State.FAILED
+        @Volatile private var saved = false
+
+        /** The run is over (and its result saved, when a results directory was given). */
+        val finished: Boolean get() = (state == State.FINISHED || state == State.FAILED) && saved
 
         fun snapshot(): Snapshot = synchronized(lock) {
             val keyToPop = prepared.populationKeys.entries.associate { (k, v) -> v to k }
@@ -412,13 +439,18 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
                 stoppedByUser = stoppedByUser,
                 stoppedAtMaxDuration = stoppedAtMax,
                 error = error,
+                resultId = resultId,
             )
         }
     }
 
-    /** Starts k6 on a prepared scenario; [onLog] receives every line of the k6 output. */
-    fun start(prepared: Prepared, options: Options, onLog: (String) -> Unit): Run =
-        Run(prepared, options, onLog).also { it.start() }
+    /**
+     * Starts k6 on a prepared scenario; [onLog] receives every line of the k6 output. With
+     * [resultsRoot], the result is saved there at the end (see [K6RunResults]).
+     */
+    @JvmOverloads
+    fun start(prepared: Prepared, options: Options, onLog: (String) -> Unit, resultsRoot: Path? = null, projectName: String = ""): Run =
+        Run(prepared, options, onLog, resultsRoot, projectName).also { it.start() }
 
     // ------------------------------------------------------------------ helpers
 

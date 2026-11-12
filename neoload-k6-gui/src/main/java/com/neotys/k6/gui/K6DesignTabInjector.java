@@ -54,6 +54,7 @@ final class K6DesignTabInjector {
         tryInject();
         hookTrees();
         K6RuntimeTabInjector.install(f);
+        K6ResultsTabInjector.install(f);
         if (ensureTimer == null) {
             ensureTimer = new Timer(2000, e -> ensure());
             ensureTimer.setRepeats(true);
@@ -64,6 +65,18 @@ final class K6DesignTabInjector {
     /** Periodic self-check: re-inject if NeoLoad rebuilt its tab bar, keep the overlay in place. */
     private static void ensure() {
         try {
+            // NeoLoad can replace its main window while the project loads: follow the visible one
+            if (frame != null && !frame.isShowing()) {
+                for (Frame f : Frame.getFrames()) {
+                    if (f != frame && f instanceof JFrame && f.isShowing() && f.getTitle() != null && f.getTitle().startsWith("NeoLoad")) {
+                        NeoLoadK6Agent.log("K6 tab: NeoLoad main window replaced (" + f.getTitle() + ") → injecting into the new one");
+                        tabs = null;
+                        k6Button = null;
+                        install((JFrame) f);
+                        return;
+                    }
+                }
+            }
             if (tabs != null) {
                 if (panels.stream().anyMatch(p -> p.getParent() != tabs)) tryInject(); // NeoLoad rebuilt its tabs
             } else if (k6Button == null || !k6Button.isDisplayable()) {
@@ -73,6 +86,7 @@ final class K6DesignTabInjector {
             }
             hookTrees();
             K6RuntimeTabInjector.ensure();
+            K6ResultsTabInjector.ensure();
             handleDebugRequests();
         } catch (Throwable t) {
             NeoLoadK6Agent.log("K6 tab ensure() error: " + t);
@@ -228,7 +242,7 @@ final class K6DesignTabInjector {
 
     static boolean isOurs(Component c) {
         for (K6LivePanel p : panels) if (SwingUtilities.isDescendingFrom(c, p)) return true;
-        return K6RuntimeTabInjector.isOurs(c);
+        return K6RuntimeTabInjector.isOurs(c) || K6ResultsTabInjector.isOurs(c);
     }
 
     /** The K6 panel currently displayed, if any. */
@@ -524,7 +538,7 @@ final class K6DesignTabInjector {
                     if (showing != null) showing.selectByNames(java.util.Arrays.asList(c.substring(9).split("\\|")));
                 } else if (c.equals("capture")) {
                     capture();
-                } else if (!K6RuntimeTabInjector.handleDebug(c)) {
+                } else if (!K6RuntimeTabInjector.handleDebug(c) && !K6ResultsTabInjector.handleDebug(c)) {
                     NeoLoadK6Agent.log("K6 tab: unknown debug command: " + c);
                 }
                 NeoLoadK6Agent.log("K6 tab: debug command done: " + c);

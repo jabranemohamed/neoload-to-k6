@@ -34,7 +34,7 @@ Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyse
 
 ![Onglet K6 SQL](docs/images/onglet-k6-sql.png)
 
-**Runtime → K6** : le scénario NeoLoad (populations, durée, montée en charge, pics, délais) devient un fichier de scénario k6 exécutable, avec un scénario k6 par population. Le bouton **Lancer** le joue avec k6 sur la machine, avec une charge réduite (10 % des VU NeoLoad par défaut) et une durée maximale : VU, requêtes/s, temps de réponse, erreurs, populations, transactions et seuils SLA s'affichent en direct.
+**Runtime → K6** : le scénario NeoLoad (populations, durée, montée en charge, pics, délais) devient un fichier de scénario k6 exécutable, avec un scénario k6 par population. Le bouton **Lancer** le joue avec k6 sur la machine, avec une charge réduite (10 % des VU NeoLoad par défaut) et une durée maximale : VU, requêtes/s, temps de réponse, erreurs, populations, transactions et seuils SLA s'affichent en direct. Chaque run est ensuite disponible dans **Results → K6**, comme un résultat NeoLoad : résumé, valeurs par transaction (percentiles exacts, export CSV), graphiques, erreurs, seuils SLA, journal, comparaison de deux runs, rapport HTML et analyse IA. Les résultats sont rangés dans `~/.neotys/k6-results/`, hors du projet.
 
 ![Onglet Runtime K6](docs/images/onglet-runtime-k6.png)
 
