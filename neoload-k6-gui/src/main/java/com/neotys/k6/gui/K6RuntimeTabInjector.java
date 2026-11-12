@@ -297,6 +297,11 @@ final class K6RuntimeTabInjector {
             if (panel != null) panel.launch(c.equals("rtrun-confirm"));
             return true;
         }
+        if (c.equals("rtclose")) {
+            K6LiveRunDialog d = panel == null ? null : panel.liveRunDialog();
+            if (d != null && !d.isRunning()) d.dispose();
+            return true;
+        }
         if (c.equals("rtstop") || c.startsWith("rttab ")) {
             K6LiveRunDialog d = panel == null ? null : panel.liveRunDialog();
             if (d != null) { if (c.equals("rtstop")) d.stopRun(); else d.selectTab(c.substring(6).trim()); }

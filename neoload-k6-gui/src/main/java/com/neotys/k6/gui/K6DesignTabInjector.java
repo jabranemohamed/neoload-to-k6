@@ -525,6 +525,10 @@ final class K6DesignTabInjector {
                 } else if (c.equals("k6validate") || c.equals("k6checkup")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.openValidation();
+                } else if (c.equals("cupclose")) {
+                    K6LivePanel showing = showingPanel();
+                    K6CheckUserPathDialog d = showing == null ? null : showing.checkUserPathDialog();
+                    if (d != null) d.dispose();
                 } else if (c.equals("cuprun") || c.startsWith("cuprow ") || c.startsWith("cuptab ")) {
                     K6LivePanel showing = showingPanel();
                     K6CheckUserPathDialog d = showing == null ? null : showing.checkUserPathDialog();

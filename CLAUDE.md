@@ -326,6 +326,7 @@ select Parcours|Actions|Tx|/api/x     # sélectionne un nœud de l'arbre NeoLoad
 k6select Configuration Kafka|TLS      # sélectionne un nœud de l'arbre du panneau K6 affiché
 k6validate                            # ouvre « Check User Path K6 » dans le panneau K6 affiché
 cuprun | cuprow 15 | cuptab Réponse   # lance la vérification, sélectionne la ligne 15, choisit un onglet (Détails, Requête, Réponse, Rendu HTML, Variables, Code k6…)
+cupclose | rtclose                    # ferme la fenêtre Check User Path K6 / la fenêtre d'exécution terminée
 k6check                               # clique « Vérifier la conversion » dans le panneau K6 affiché
 view-design | view-runtime            # clique Design / Runtime dans la navigation principale
 tab-runtime                           # sélectionne l'onglet K6 de la vue Runtime
@@ -731,6 +732,13 @@ population Kafka (échec attendu sans binaire xk6-kafka).
   `extractFromVarName`, recherche dans le corps **et** les en-têtes ; colonnes de variable fichier placées selon `number`.
 - Le Check User Path de NeoLoad ne joue pas les think times et compare au statut enregistré : le Check User Path K6 fait
   de même par défaut.
+
+### Vidéo de démonstration
+
+`demo/smk-k6-demo.mp4` (2 min, 1920×1080) : Check User Path K6 de CDT01 – Navigation, scénario TU lancé avec k6,
+rapport dans Results → K6, sur SMK. Elle a été produite sans enregistreur d'écran : le canal de debug pilote NeoLoad,
+`capture` fournit les images (fenêtre NeoLoad et dialogues seulement), PIL ajoute titres et légendes, et un petit
+encodeur Swift AVFoundation écrit le MP4 H.264.
 
 ## Logs et debug
 
