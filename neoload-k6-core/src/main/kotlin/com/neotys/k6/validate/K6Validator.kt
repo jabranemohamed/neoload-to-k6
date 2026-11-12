@@ -396,6 +396,41 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
                 System.currentTimeMillis() - started, emptyList())
         }
         if (skipThinkTimes) withoutThinkTimes(script)
+        return runScript(userPathName, script, k6Binary, env, timeoutSeconds, workDir, iterations, bodyLimit, onPhase, onLog, started, log)
+    }
+
+    /**
+     * Checks a k6 script that is already written (e.g. a script corrected by Claude): a copy without
+     * think times is loaded by `k6 inspect` and played once. The script must carry the validation
+     * trace (`nlTrace`) for per-request details; statuses and checks are reported in any case.
+     */
+    fun checkScript(
+        script: Path,
+        k6Binary: String,
+        env: Map<String, String> = emptyMap(),
+        timeoutSeconds: Long = 180,
+        workDir: Path = Files.createTempDirectory("neoload-k6-check-"),
+        bodyLimit: Int = 65_536,
+        onLog: (String) -> Unit = {},
+    ): Result {
+        val copy = script.resolveSibling(".check-" + script.fileName.toString())
+        Files.copy(script, copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        try {
+            withoutThinkTimes(copy)
+            Files.createDirectories(workDir)
+            return runScript(script.fileName.toString(), copy, k6Binary, env, timeoutSeconds, workDir, 1, bodyLimit, {}, onLog,
+                System.currentTimeMillis(), StringBuilder())
+        } finally {
+            Files.deleteIfExists(copy)
+        }
+    }
+
+    private fun runScript(
+        userPathName: String, script: Path, k6Binary: String, env: Map<String, String>, timeoutSeconds: Long, workDir: Path,
+        iterations: Int, bodyLimit: Int, onPhase: (Phase) -> Unit, onLog: (String) -> Unit, started: Long, log: StringBuilder,
+    ): Result {
+        fun logLine(s: String) { log.appendLine(s); onLog(s) }
+        val outDir = script.parent.parent ?: script.parent
         val scriptText = runCatching { Files.readString(script) }.getOrNull()
         val envArgs = (env + ("NL_BODY_LIMIT" to bodyLimit.toString())).flatMap { (k, v) -> listOf("--env", "$k=$v") }
 

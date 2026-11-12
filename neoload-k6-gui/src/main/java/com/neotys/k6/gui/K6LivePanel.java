@@ -162,6 +162,11 @@ class K6LivePanel extends JPanel {
         checkButton.setToolTipText("Vérifier la conversion des variables : variable NeoLoad, variable k6 et état (✔ convertie / ✖ à revoir)");
         checkButton.addActionListener(e -> openCheck());
         left.add(checkButton);
+        JButton claudeButton = new JButton("Claude…");
+        claudeButton.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(204, 120, 92)));
+        claudeButton.setToolTipText("Créer le script k6 avec Claude (corrélation) : Claude Code corrèle le script, le rejoue avec k6 et rend un rapport");
+        claudeButton.addActionListener(e -> K6ClaudeCorrelationDialog.open(SwingUtilities.getWindowAncestor(this), selectedUserPath()));
+        left.add(claudeButton);
         toolbar.add(left, BorderLayout.WEST);
 
         JPanel statusRow = new JPanel(new BorderLayout(8, 0));

@@ -354,6 +354,7 @@ class K6Generator {
      */
     private fun generateTraceHelper(body: K6ScriptBuilder) {
         body.emptyLine()
+        body.comment("@nltrace:begin")
         body.comment("Check User Path K6: trace of every request (validation only, never in exported scripts)")
         body.line("const NL_BODY_LIMIT = parseInt(__ENV.NL_BODY_LIMIT || '262144', 10);")
         body.openBlock("function nlTrace(id, res, ctx, vars, skipped, rec)")
@@ -371,6 +372,7 @@ class K6Generator {
         body.line("t.vars = (vars || []).map((v) => [v[0], v[1], ctx && ctx[v[1]] !== undefined ? String(ctx[v[1]]) : null, v[2]]);")
         body.line("console.log('@@NLTRACE@@' + JSON.stringify(t));")
         body.closeBlock()
+        body.comment("@nltrace:end")
     }
 
     private fun generateServerConstants(

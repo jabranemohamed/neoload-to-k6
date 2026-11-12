@@ -554,6 +554,11 @@ public class NeoLoadGuiInjector {
         k6Item.setFont(k6Item.getFont().deriveFont(Font.BOLD));
         k6Item.addActionListener(e -> showExportDialog(nodeName));
         popup.add(k6Item);
+        JMenuItem aiItem = new JMenuItem("Créer le script k6 avec Claude (corrélation)…");
+        aiItem.setIcon(loadK6Icon(new Color(204, 120, 92)));
+        aiItem.setToolTipText("Claude Code corrèle le script k6 du parcours, le rejoue avec k6 et rend un rapport");
+        aiItem.addActionListener(e -> K6ClaudeCorrelationDialog.open(mainFrame, nodeName));
+        popup.add(aiItem);
     }
 
     private static void injectIntoVisiblePopup(JWindow window) {

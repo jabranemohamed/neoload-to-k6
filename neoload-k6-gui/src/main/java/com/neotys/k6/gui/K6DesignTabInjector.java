@@ -525,6 +525,14 @@ final class K6DesignTabInjector {
                 } else if (c.equals("k6validate") || c.equals("k6checkup")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.openValidation();
+                } else if (c.startsWith("aicorr ")) {
+                    K6ClaudeCorrelationDialog.open(frame, c.substring(7).trim());
+                } else if (c.startsWith("aimodel")) {
+                    K6ClaudeCorrelationDialog d = K6ClaudeCorrelationDialog.current();
+                    if (d != null) d.setModel(c.substring(7).trim());
+                } else if (c.equals("airun") || c.equals("aistop")) {
+                    K6ClaudeCorrelationDialog d = K6ClaudeCorrelationDialog.current();
+                    if (d != null) { if (c.equals("airun")) d.start(); else d.stopRun(); }
                 } else if (c.equals("cupclose")) {
                     K6LivePanel showing = showingPanel();
                     K6CheckUserPathDialog d = showing == null ? null : showing.checkUserPathDialog();

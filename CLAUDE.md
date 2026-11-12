@@ -211,6 +211,44 @@ XPath ou sans expression, un script JS qui garde des API NeoLoad (`context`, `lo
 code k6 dans l'onglet ; « Copier le rapport » copie le tableau en texte. Sur SMK, la vérification a révélé
 `${Contact_List_ID.ID}` (35 usages) alors que la variable ne déclare que `List_Name`.
 
+#### « Créer le script k6 avec Claude (corrélation) »
+
+Clic droit sur un parcours (arbre User Paths) ou bouton **Claude…** de l'onglet K6 → `K6ClaudeCorrelationDialog`
+(réglages, progression en direct, rapport). Moteur : `ai/ClaudeCorrelation.kt` (core), recherche de la commande :
+`ai/ClaudeCodeLocator.kt` (chemin réglable, `CLAUDE_CODE_PATH`, PATH, shell de connexion, emplacements macOS/Windows/npm).
+
+1. **Espace de travail** (`<tmp>/neoload-k6-claude/<parcours>/`) : export k6 du parcours en mode vérification (`nlTrace`),
+   **sans corrélation** (`stripExtractors` retire tous les extracteurs) ou en gardant ceux de NeoLoad ; `script-initial.js`
+   (copie, pour les différences) ; `enregistrement/index.tsv` + `enregistrement/NNN.txt` (requête et réponse enregistrées,
+   URL absolue, statut, corps de `recorded-responses/` tronqué à 60 000 caractères, binaires exclus ; mots de passe de
+   formulaire/JSON, `Cookie`, `Set-Cookie`, `Authorization` masqués par défaut) ; `verify.sh` (lance `VerifyMain` avec le
+   Java de NeoLoad et le JAR du plugin : le script est joué une fois et `ClaudeCorrelation.summarize` imprime
+   « REQUÊTES CONFORMES : x / n », les écarts et les variables extraites) ; `verification-initiale.txt` ; `CONSIGNES.md`.
+2. **Claude Code** : `claude -p --output-format stream-json --verbose --permission-mode acceptEdits` avec seulement
+   `Read Write Edit MultiEdit Glob Grep Bash(sh verify.sh:*)` (refus : `Read(./k6/data/**)`, WebFetch, WebSearch), modèle
+   optionnel (`--model`, sinon celui de Claude Code). Les événements (texte, outils, résultats de `verify.sh`) remontent
+   dans la fenêtre ; arrêt et durée max (défaut 30 min). Claude écrit `rapport-correlation.json`
+   (verdict, résumé, corrélations : variable, valeur enregistrée, source, extracteur, utilisée dans, valeur au rejeu ;
+   valeurs non corrélées et raison).
+3. **Contrôle par le plugin** : le script final est rejoué (`K6Validator.checkScript`) ; « Après » et l'état ✔/✖ de chaque
+   variable viennent de ce rejeu (variable trouvée dans les `nlTrace`), pas seulement de Claude.
+
+Rapport : avant/après, variables corrélées, à revoir, table avec infobulles, résumé de Claude + vérification finale ;
+boutons Différences du script (diff LCS), Voir le script, Rapport HTML, **Enregistrer le script** (copie `scripts/`,
+`lib/`, `data/` ; le script est nettoyé de la trace par `ClaudeCorrelation.cleanForExport`), Dossier de travail.
+Préférences de la fenêtre préfixées `ai.` (le nœud est partagé avec les options du Check User Path K6).
+Prérequis sur un autre poste (GRDF) : Claude Code installé et connecté au compte de l'entreprise ; proxy ou
+Bedrock/Vertex/Foundry configurés dans `~/.claude/settings.json` (section `env`), car NeoLoad ne voit pas les variables
+du terminal ; k6. Les données envoyées sont celles du dossier de travail : vérifier qu'elles sont autorisées.
+
+**État des tests** : la chaîne complète est couverte par `ClaudeCorrelationTest` avec un faux `claude` (script shell qui
+émet des événements stream-json, lance `verify.sh` avec le vrai k6 et écrit un rapport) : espace de travail, masquage,
+vérification initiale, événements, contrôle final, rapport. Dans NeoLoad sur SMK (« CDT01 - Navigation_IA », départ sans
+corrélation : 92 / 124 conformes), la fenêtre, la détection de Claude Code et le traitement d'erreur sont vérifiés, mais le
+run réel s'est arrêté au bout de 1 min 26 : « You're out of usage credits » (quota Claude Code épuisé sur le poste de dev ;
+2,31 $ indiqués). **Le premier vrai run de corrélation reste à faire**, par exemple sur le poste GRDF avec le Claude de
+l'entreprise. Le champ « Modèle » permet de choisir un autre modèle si le modèle par défaut n'a plus de quota.
+
 #### Remarques en rouge : variables non extraites / non résolues
 
 Le générateur audite les variables de chaque parcours. Une référence `${x}` qu'aucune variable du projet,
@@ -327,6 +365,7 @@ k6select Configuration Kafka|TLS      # sélectionne un nœud de l'arbre du pann
 k6validate                            # ouvre « Check User Path K6 » dans le panneau K6 affiché
 cuprun | cuprow 15 | cuptab Réponse   # lance la vérification, sélectionne la ligne 15, choisit un onglet (Détails, Requête, Réponse, Rendu HTML, Variables, Code k6…)
 cupclose | rtclose                    # ferme la fenêtre Check User Path K6 / la fenêtre d'exécution terminée
+aicorr CDT01 - Navigation_IA ; aimodel opus ; airun   # ouvre « Corrélation k6 avec Claude », règle le modèle, lance ; aistop arrête
 k6check                               # clique « Vérifier la conversion » dans le panneau K6 affiché
 view-design | view-runtime            # clique Design / Runtime dans la navigation principale
 tab-runtime                           # sélectionne l'onglet K6 de la vue Runtime
@@ -612,6 +651,7 @@ neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 ├── K6LivePanel.java            # Panneau : combo parcours, arbre NeoLoad, code K6, avertissements
 ├── K6CheckUserPathDialog.java  # « Check User Path K6 » : arbre, requêtes jouées, requête/réponse/variables/code
 ├── K6CheckOptionsDialog.java   # Options : binaire, --env, itérations, think times, ressources statiques ignorées
+├── K6ClaudeCorrelationDialog.java # « Créer le script k6 avec Claude » : réglages, progression, rapport de corrélation
 ├── K6ConversionCheckDialog.java # « Vérifier la conversion » : variable NeoLoad / variable k6 / état
 └── JsCodeView.java             # Vue code JS (coloration, numéros de ligne, surlignage de plage)
 
@@ -631,7 +671,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 55 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
+# 59 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles
 ```
 
