@@ -486,6 +486,20 @@ final class K6DesignTabInjector {
     //   capture           write ~/.neotys/neoload-k6-capture.png
     // =====================================================================
 
+    /**
+     * Commands written from Windows PowerShell come as UTF-16 (`>`) or UTF-8 with a BOM (`-Encoding utf8`):
+     * decode by BOM, default UTF-8, CRLF tolerated.
+     */
+    static List<String> readCommandLines(byte[] b) {
+        java.nio.charset.Charset cs = java.nio.charset.StandardCharsets.UTF_8;
+        int off = 0;
+        if (b.length >= 2 && (b[0] & 0xFF) == 0xFF && (b[1] & 0xFF) == 0xFE) { cs = java.nio.charset.StandardCharsets.UTF_16LE; off = 2; }
+        else if (b.length >= 2 && (b[0] & 0xFF) == 0xFE && (b[1] & 0xFF) == 0xFF) { cs = java.nio.charset.StandardCharsets.UTF_16BE; off = 2; }
+        else if (b.length >= 3 && (b[0] & 0xFF) == 0xEF && (b[1] & 0xFF) == 0xBB && (b[2] & 0xFF) == 0xBF) off = 3;
+        String text = new String(b, off, b.length - off, cs).replace("\uFEFF", "");
+        return java.util.Arrays.asList(text.split("\r?\n"));
+    }
+
     private static void handleDebugRequests() {
         File home = new File(System.getProperty("user.home"), ".neotys");
         File legacy = new File(home, "neoload-k6-capture.request");
@@ -498,7 +512,7 @@ final class K6DesignTabInjector {
         if (!cmd.exists()) return;
         List<String> lines;
         try {
-            lines = java.nio.file.Files.readAllLines(cmd.toPath());
+            lines = readCommandLines(java.nio.file.Files.readAllBytes(cmd.toPath()));
         } catch (Exception e) {
             return;
         } finally {

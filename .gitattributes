@@ -1,0 +1,9 @@
+# Sources in LF everywhere (Windows checkouts too): Kotlin tests compare multi-line strings, gradlew runs in sh
+* text=auto eol=lf
+*.bat -text
+*.cmd -text
+*.jar binary
+*.zip binary
+*.png binary
+*.mp4 binary
+*.gz binary

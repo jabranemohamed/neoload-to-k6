@@ -710,6 +710,43 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
 - Mac capot fermé : les runs k6 réseau se figent (veille, « connection reset by peer ») et la fenêtre NeoLoad n'est pas
   visible pour `capture` ; vérifier `ioreg -r -k AppleClamshellState -d 4`.
 
+### Développer sous Windows (poste GRDF)
+
+Le projet a été développé sur macOS ; la section précédente décrit ce poste. Sous Windows, **rien de ce qui suit n'a
+encore été vérifié** : corriger cette section au premier passage. Les JAR prêts à l'emploi sont dans `dist/`
+(voir `dist/README-WINDOWS.md`) ; après une modification, les reconstruire puis les recopier dans `dist/` avant de committer.
+
+- **Outils** : un **JDK 21** (pas le JRE fourni avec NeoLoad, qui ne compile pas), Git for Windows (Git Bash fournit `sh`,
+  utilisé par `verify.sh` de la corrélation et par Claude Code), k6 (`winget install k6 --source winget`). Accès réseau
+  requis pour Gradle (proxy d'entreprise : `systemProp.https.proxyHost` / `proxyPort` dans `%USERPROFILE%\.gradle\gradle.properties`).
+- **Fins de ligne** : `.gitattributes` force LF pour les sources (tests Kotlin à chaînes multilignes, `gradlew`) ;
+  `gradlew.bat` reste en CRLF.
+- **Build** (PowerShell) :
+  ```powershell
+  $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.x.x-hotspot"   # adapter
+  .\gradlew.bat :neoload-k6-core:test :neoload-k6-cli:shadowJar :neoload-k6-gui:shadowJar :neoload-k6-action:shadowJar
+  Copy-Item neoload-k6-gui\build\libs\neoload-k6-gui-1.0.0.jar dist\neoload-k6-gui.jar   # idem cli (-all) et action (-all)
+  ```
+  `ClaudeCorrelationTest` (faux `claude` en script shell) est sauté sous Windows ; les tests qui lancent k6 sont sautés
+  si k6 est introuvable.
+- **Cycle GUI** (NeoLoad installé par ex. dans `C:\Program Files\NeoLoad 2026.2\`, ligne `-javaagent:<chemin absolu
+  du JAR>` à la fin de `bin\NeoLoadGUI.vmoptions`) : fermer NeoLoad (`taskkill /IM NeoLoadGUI.exe`, sans `/F` : demande
+  de fermeture, NeoLoad peut proposer d'enregistrer), attendre que `tasklist /FI "IMAGENAME eq NeoLoadGUI.exe"` ne
+  le liste plus, copier le JAR dans `extlib\` (droits administrateur sous `Program Files` : donner une fois le droit
+  d'écriture sur `extlib` évite l'élévation à chaque cycle), relancer
+  `& "C:\Program Files\NeoLoad 2026.2\bin\NeoLoadGUI.exe" -project "C:\chemin\projet.nlp"` (option `-project`
+  à confirmer). Le JAR est verrouillé tant que NeoLoad tourne.
+- **Fichiers du plugin** : `%USERPROFILE%\.neotys\` (journal `neoload-k6-plugin.log`, canal de debug
+  `neoload-k6-cmd.request`, `neoload-k6-capture.png`, résultats `k6-results\`). Projets récents lus dans
+  `%USERPROFILE%\.neotys\neoload\<version>\conf\controller_user.properties` ou `%APPDATA%\Neotys\NeoLoad\<version>\…`.
+- **Canal de debug** depuis PowerShell : `Set-Content "$env:USERPROFILE\.neotys\neoload-k6-cmd.request" "tab"` ;
+  le plugin décode l'UTF-16 (`>` de PowerShell 5) et l'UTF-8 avec BOM. `capture` peint la fenêtre Swing elle-même
+  (pas de capture d'écran) : fonctionne aussi fenêtre masquée.
+- **Claude Code** : `ClaudeCodeLocator` cherche `CLAUDE_CODE_PATH`, le PATH, `%USERPROFILE%\.local\bin\claude.exe`,
+  `%APPDATA%\npm\claude.cmd`, `%LOCALAPPDATA%\…` ; un `.cmd` est lancé via `cmd /c`. NeoLoad ne voit pas les variables
+  du terminal : proxy / Bedrock / Vertex dans `%USERPROFILE%\.claude\settings.json` (section `env`).
+- **Premier vrai run de corrélation** à faire sur ce poste (le quota Claude Code du poste macOS était épuisé).
+
 ### Projets de référence (locaux, jamais committés : ils contiennent des secrets)
 
 | Projet | Intérêt |
@@ -730,6 +767,18 @@ présignées figées, CDT05 « Missing required tag family », CSS hashés renom
 utiliser TU à 10 % et une durée max courte. Un projet copié sous `/private/tmp` ne s'ouvre pas dans NeoLoad (la fenêtre
 reste sur le projet précédent) : tester sur SMK ou sur le K6_Demo du dépôt, dont les deux scénarios contiennent une
 population Kafka (échec attendu sans binaire xk6-kafka).
+
+Repères de non-régression : sur SMK, **CDT01 - Navigation doit être entièrement conforme** au Check User Path K6 :
+103 requêtes conformes + 21 statiques ignorées avec les options par défaut, 124 / 124 si rien n'est ignoré. Sur Vega_26_1_globale, l'audit des variables
+donne **32 erreurs attendues** (16 parcours PFO × `var_redirect_code` / `var_redirect_state`, extracteur présent dans
+14 autres parcours : incohérence du projet NeoLoad) ; `k6 run --vus 1 --iterations 1` de chaque script généré sert de
+test de fumée (hôtes `*.grdf.net` injoignables hors réseau GRDF, donc `http_req_failed` attendu sur le poste macOS).
+
+Codes de `scenario.xml` (vérifiés dans la GUI) : `duration-policy-entry type` 0 = sans limite, 1 = par itération,
+2 = par temps (`timeUnit` 0 = s, 1 = min, 2 = h) ; `delayTypeIncrement` / `*DelayType` 1 = s, 2 = min (0 = ancien
+format, traité en s). Interface NeoLoad : la barre « User Paths / Populations / Monitors & Connectors » est un
+`JTabbedPane` ; l'arbre User Paths est `com.neotys.nl.gui.b.g.i` (nom obfusqué, peut changer d'une version à l'autre),
+ses nœuds requête rendent `[name=…;path=…;uid=…]` par `convertValueToText`.
 
 ### Invariants du code
 
