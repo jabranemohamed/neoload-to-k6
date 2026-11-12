@@ -35,4 +35,7 @@ data class ConversionConfig @JvmOverloads constructor(
 
     /** Tag every request with its NeoLoad recorded status (nl_recorded), for the k6 validation. */
     val validationTags: Boolean = false,
+
+    /** Validation mode: static requests to skip, by URL extension (".css", ".jpg"…). */
+    val validationIgnoreExtensions: Set<String> = emptySet(),
 )

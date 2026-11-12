@@ -94,8 +94,10 @@ class K6LivePanel extends JPanel {
     private final JButton exportButton = new JButton("Exporter…");
     private final JButton copyButton = new JButton("Copier");
     private final JButton saveButton = new JButton("Enregistrer…");
-    private final JButton validateButton = new JButton("Valider k6");
-    private K6ValidationDialog validationDialog;
+    private final JButton validateButton = new JButton("Check User Path K6");
+    private K6CheckUserPathDialog validationDialog;
+    /** Lines to highlight once the User Path asked by the Check User Path K6 window is displayed. */
+    private int[] pendingLines;
     private final JButton checkButton = new JButton("Vérifier la conversion");
     private K6ConversionCheckDialog checkDialog;
     private final DefaultMutableTreeNode rootNode = new DefaultMutableTreeNode("root");
@@ -153,7 +155,7 @@ class K6LivePanel extends JPanel {
         left.add(saveButton);
         validateButton.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(46, 150, 80)));
         validateButton.setFont(validateButton.getFont().deriveFont(Font.BOLD));
-        validateButton.setToolTipText("Valider le script k6 : chargement par k6 inspect puis une itération (1 VU), comme le « Check User Path » de NeoLoad");
+        validateButton.setToolTipText("Check User Path K6 : jouer le script k6 du parcours (1 VU) comme le « Check User Path » de NeoLoad, avec la requête envoyée, la réponse et les variables extraites");
         validateButton.addActionListener(e -> openValidation());
         left.add(validateButton);
         checkButton.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(30, 110, 200)));
@@ -390,6 +392,7 @@ class K6LivePanel extends JPanel {
                     updateBuildCommand(script);
                     refreshCheck(lp, script);
                     applyPendingSelection();
+                    if (pendingLines != null) { int[] l = pendingLines; pendingLines = null; showCodeLines(l[0], l[1]); }
                     if (pendingSelection.isEmpty() && flavor.protocol != null) selectFirstOfFlavor(script);
                 });
             } catch (Throwable ex) {
@@ -659,17 +662,37 @@ class K6LivePanel extends JPanel {
         code.highlightLines(start, end);
     }
 
-    /** Opens (or brings back) the k6 validation window for the displayed User Path and starts it. */
+    /** Opens (or brings back) the Check User Path K6 window on the displayed User Path. */
     void openValidation() {
         LiveConverter.LoadedProject lp = loaded;
         if (lp == null || projectDir == null) return;
         List<String> paths = new ArrayList<>();
         for (int i = 0; i < pathCombo.getItemCount(); i++) paths.add(pathCombo.getItemAt(i));
         if (validationDialog != null) validationDialog.dispose();
-        validationDialog = new K6ValidationDialog(SwingUtilities.getWindowAncestor(this), lp.getProjectDir().toString(), paths,
-                selectedUserPath(), group -> selectByNames(Collections.singletonList(group)));
+        validationDialog = new K6CheckUserPathDialog(SwingUtilities.getWindowAncestor(this), new K6CheckUserPathDialog.Host() {
+            @Override public LiveConverter.LoadedProject project() { return loaded; }
+
+            @Override public LiveConverter.LiveScript script(String userPath) {
+                LiveConverter.LiveScript cur = current;
+                if (cur != null && cur.getUserPathName().equals(userPath)) return cur;
+                return converter.convert(loaded, userPath, null);
+            }
+
+            @Override public void showInK6Tab(String userPath, int start, int end) {
+                if (userPath.equals(selectedUserPath()) && current != null && current.getUserPathName().equals(userPath)) {
+                    showCodeLines(start, end);
+                } else {
+                    pendingLines = new int[]{start, end};
+                    pathCombo.setSelectedItem(userPath);
+                }
+            }
+        }, paths, selectedUserPath());
         validationDialog.setVisible(true);
-        validationDialog.run();
+    }
+
+    /** The open Check User Path K6 window, if any (debug channel). */
+    K6CheckUserPathDialog checkUserPathDialog() {
+        return validationDialog != null && validationDialog.isDisplayable() ? validationDialog : null;
     }
 
     String selectedUserPath() {

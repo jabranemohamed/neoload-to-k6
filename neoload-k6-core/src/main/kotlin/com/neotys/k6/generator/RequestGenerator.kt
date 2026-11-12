@@ -16,6 +16,14 @@ object RequestGenerator {
         context: GeneratorContext,
     ) {
         context.imports.needHttp()
+        val traceId = if (context.validationTags) context.traceIndex++ else -1
+
+        // Check User Path K6: static resources can be skipped (unless they extract a variable)
+        if (context.validationTags && request.extractors.isEmpty() && extensionOf(request.url) in context.ignoreExtensions) {
+            request.name?.let { builder.comment(it) }
+            builder.line("nlTrace($traceId, null, ctx, [], true, ${request.recordedStatus ?: 0}); // static resource not played (Check User Path K6 option)")
+            return
+        }
 
         val hasExtractors = request.extractors.isNotEmpty()
         val hasAssertions = request.assertions.isNotEmpty()
@@ -98,6 +106,22 @@ object RequestGenerator {
         if (hasAssertions && responseVar != null) {
             AssertionGenerator.generate(responseVar, request.assertions, builder, context, request.name)
         }
+
+        // Check User Path K6: trace the request, its response and the variables it extracted
+        if (context.validationTags) {
+            val vars = request.extractors.joinToString(", ") { ext ->
+                "['${escapeJs(ext.name)}', '${SanitizeName.toJsIdentifier(ext.name)}', ${ext.defaultValue?.let { "'${escapeJs(it)}'" } ?: "null"}]"
+            }
+            builder.line("nlTrace($traceId, __nlLast, ctx, [$vars], false, ${request.recordedStatus ?: 0});")
+        }
+    }
+
+    /** Lower-case extension of the last path segment of a URL (".css"), "" when there is none. */
+    fun extensionOf(url: String): String {
+        val path = url.substringBefore('?').substringBefore('#')
+        val last = path.substringAfterLast('/')
+        val dot = last.lastIndexOf('.')
+        return if (dot < 0 || last.contains("\${")) "" else last.substring(dot).lowercase()
     }
 
     /**

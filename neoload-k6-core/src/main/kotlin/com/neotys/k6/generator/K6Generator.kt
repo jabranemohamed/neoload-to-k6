@@ -30,7 +30,12 @@ class K6Generator {
         scenario: Scenario? = null,
         embedScenario: Boolean = true,
         sourceMap: Boolean = false,
+        /**
+         * Validation mode (Check User Path K6): every request is tagged with its recorded status and
+         * traced (request, response, extracted variables) on the console; see [RequestGenerator].
+         */
         validationTags: Boolean = false,
+        ignoreExtensions: Set<String> = emptySet(),
     ): GeneratedScript {
         val imports = ImportCollector()
         val serverResolver = ServerResolver(project.servers)
@@ -53,8 +58,9 @@ class K6Generator {
             serverResolver = serverResolver,
             sourceMap = sourceMap,
             definedElsewhere = definedElsewhere(project),
-            trackLastResponse = hasRedirectRequests(userPath),
+            trackLastResponse = validationTags || hasRedirectRequests(userPath),
             validationTags = validationTags,
+            ignoreExtensions = ignoreExtensions.map { it.lowercase().let { e -> if (e.startsWith(".")) e else ".$e" } }.toSet(),
         )
 
         val body = K6ScriptBuilder()
@@ -74,6 +80,7 @@ class K6Generator {
 
         // NeoLoad redirect requests (actionType 2) take their URL from the previous response
         if (context.trackLastResponse) generateRedirectHelper(body)
+        if (context.validationTags) generateTraceHelper(body)
 
         // Generate SQL connections (xk6-sql) if the path runs SQL statements
         val sqlSteps = SqlGenerator.collectSqlSteps(userPath)
@@ -338,6 +345,31 @@ class K6Generator {
         body.line("if (loc.startsWith('//')) return m[1].split(':')[0] + ':' + loc;")
         body.line("if (loc.startsWith('/')) return m[1] + loc;")
         body.line("return m[1] + (m[2] || '/').replace(/[^\\/]*$/, '') + loc;")
+        body.closeBlock()
+    }
+
+    /**
+     * Validation trace: one console line per request, `@@NLTRACE@@{json}`, read back by K6Validator
+     * (request sent, response, extracted variables). Bodies are cut at __ENV.NL_BODY_LIMIT characters.
+     */
+    private fun generateTraceHelper(body: K6ScriptBuilder) {
+        body.emptyLine()
+        body.comment("Check User Path K6: trace of every request (validation only, never in exported scripts)")
+        body.line("const NL_BODY_LIMIT = parseInt(__ENV.NL_BODY_LIMIT || '262144', 10);")
+        body.openBlock("function nlTrace(id, res, ctx, vars, skipped, rec)")
+        body.line("const cut = (s) => { s = s == null ? '' : String(s); return s.length > NL_BODY_LIMIT ? s.slice(0, NL_BODY_LIMIT) : s; };")
+        body.line("const t = { id: id, it: typeof __ITER === 'number' ? __ITER : -1, at: Date.now() };")
+        body.line("if (skipped) t.skipped = true;")
+        body.line("if (rec) t.rec = rec;")
+        body.openBlock("if (res)")
+        body.line("const rq = res.request || {};")
+        body.line("const size = res.body == null ? 0 : (typeof res.body === 'string' ? res.body.length : res.body.byteLength || 0);")
+        body.line("t.req = { method: rq.method, url: rq.url, headers: rq.headers, body: cut(rq.body) };")
+        body.line("t.res = { status: res.status, proto: res.proto, url: res.url, headers: res.headers, body: typeof res.body === 'string' ? cut(res.body) : '', size: size,")
+        body.line("  duration: res.timings ? res.timings.duration : 0, error: res.error || '', errorCode: res.error_code || 0 };")
+        body.closeBlock()
+        body.line("t.vars = (vars || []).map((v) => [v[0], v[1], ctx && ctx[v[1]] !== undefined ? String(ctx[v[1]]) : null, v[2]]);")
+        body.line("console.log('@@NLTRACE@@' + JSON.stringify(t));")
         body.closeBlock()
     }
 

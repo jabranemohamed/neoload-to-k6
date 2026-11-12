@@ -16,6 +16,17 @@ class K6ValidatorTest {
     lateinit var tempDir: Path
 
     @Test
+    fun `decodes Go-quoted logfmt messages`() {
+        val line = "time=\"t\" level=info msg=\"@@NLTRACE@@{\\\"a\\\":\\\"x\\\\\\\"y\\\\n\\\"}\" source=console"
+        assertThat(K6Validator.goUnquote(line, line.indexOf("msg=") + 4)).isEqualTo("@@NLTRACE@@{\"a\":\"x\\\"y\\n\"}")
+        // runes Go does not print are escaped as \U00xxxxxx (font and binary bodies)
+        val font = "level=info msg=\"@@NLTRACE@@{\\\"id\\\":7,\\\"res\\\":{\\\"status\\\":200,\\\"body\\\":\\\"wOFF\\U000e0001\\x01\\\"}}\""
+        val trace = K6Validator.parseTraces(sequenceOf(font)).single()
+        assertThat(trace.id).isEqualTo(7)
+        assertThat(trace.responseBody).startsWith("wOFF").contains(String(Character.toChars(0xE0001)))
+    }
+
+    @Test
     fun `parses requests, durations, checks and iterations of the k6 json output`() {
         val lines = sequenceOf(
             """{"metric":"http_reqs","type":"Metric","data":{"name":"http_reqs","type":"counter"}}""",
@@ -51,8 +62,11 @@ class K6ValidatorTest {
         }
         server.createContext("/callback") { ex ->
             val ok = ex.requestURI.query == "code=$fresh&state=s1"
-            ex.sendResponseHeaders(if (ok) 200 else 400, -1); ex.close()
+            val body = if (ok) """{"token":"tok-42"}""".toByteArray() else ByteArray(0)
+            ex.sendResponseHeaders(if (ok) 200 else 400, if (body.isEmpty()) -1 else body.size.toLong())
+            if (body.isNotEmpty()) ex.responseBody.use { it.write(body) } else ex.close()
         }
+        server.createContext("/style.css") { ex -> ex.sendResponseHeaders(404, -1); ex.close() }
         server.createContext("/denied") { ex -> ex.sendResponseHeaders(401, -1); ex.close() }
         server.start()
         try {
@@ -71,25 +85,53 @@ class K6ValidatorTest {
                     </init-container>
                     <actions-container element-number="1" execution-type="0" weightsEnabled="false">
                       <weighted-embedded-action uid="r3"/>
+                      <weighted-embedded-action uid="r4"/>
                     </actions-container>
                     <end-container element-number="1" execution-type="0" weightsEnabled="false"/>
                   </virtual-user>
                   <http-action actionType="1" method="GET" name="/authorize" path="/authorize" serverUid="local" uid="r1" followRedirects="false" recordedResponseCode="302"/>
-                  <http-action actionType="2" method="GET" name="/callback" path="/callback?code=RECORDED&amp;state=s0" serverUid="local" uid="r2" followRedirects="false" recordedResponseCode="200"/>
+                  <http-action actionType="2" method="GET" name="/callback" path="/callback?code=RECORDED&amp;state=s0" serverUid="local" uid="r2" followRedirects="false" recordedResponseCode="200">
+                    <variable-extractor name="Tok" uid="e1" extractType="0" regExp="&quot;token&quot;:&quot;(.*?)&quot;" matchNumber="1" defaultValue="NONE"/>
+                    <variable-extractor name="Missing" uid="e2" extractType="0" regExp="absent=(\\w+)" matchNumber="1" defaultValue="NONE"/>
+                  </http-action>
                   <http-action actionType="1" method="GET" name="/denied" path="/denied" serverUid="local" uid="r3" recordedResponseCode="401"/>
+                  <http-action actionType="1" method="GET" name="/style.css" path="/style.css" serverUid="local" uid="r4" recordedResponseCode="200"/>
                 </repository>
             """.trimIndent())
 
-            val result = K6Validator().validate(dir, "SSO", k6!!, workDir = tempDir.resolve("work-redirect"), timeoutSeconds = 120)
+            val result = K6Validator().validate(dir, "SSO", k6!!, workDir = tempDir.resolve("work-redirect"), timeoutSeconds = 120,
+                iterations = 2, ignoreExtensions = setOf(".css"))
 
             assertThat(result.loads).withFailMessage(result.log).isTrue()
+            // Init once (first iteration), Actions twice, the .css never played
             assertThat(result.requests.map { it.name to it.status })
                 .withFailMessage(result.log)
-                .containsExactly("/authorize" to 302, "/callback" to 200, "/denied" to 401)
-            assertThat(result.requests.map { it.recordedStatus }).containsExactly(302, 200, 401)
+                .containsExactly("/authorize" to 302, "/callback" to 200, "/denied" to 401, "/denied" to 401)
+            assertThat(result.requests.map { it.recordedStatus }).containsExactly(302, 200, 401, 401)
             // the 401 was recorded by NeoLoad too: expected, not a failure
             assertThat(result.failedRequests).withFailMessage(result.requests.toString() + "\n" + result.log).isEqualTo(0)
             assertThat(result.success).withFailMessage(result.log).isTrue()
+
+            // traces: request ids follow the User Path order, one per played (or skipped) request and iteration
+            val traces = result.traces
+            assertThat(traces.map { it.id to it.iteration }).withFailMessage(result.log)
+                .containsExactly(0 to 0, 1 to 0, 2 to 0, 3 to 0, 2 to 1, 3 to 1)
+            val callback = traces[1]
+            assertThat(callback.method).isEqualTo("GET")
+            assertThat(callback.url).isEqualTo("http://127.0.0.1:$port/callback?code=$fresh&state=s1")
+            assertThat(callback.status).isEqualTo(200)
+            assertThat(callback.recordedStatus).isEqualTo(200)
+            assertThat(callback.responseBody).isEqualTo("{\"token\":\"tok-42\"}")
+            assertThat(callback.requestHeaders).containsKey("User-Agent")
+            assertThat(callback.vars.map { Triple(it.name, it.k6Key, it.value) })
+                .containsExactly(Triple("Tok", "tok", "tok-42"), Triple("Missing", "missing", "NONE"))
+            assertThat(callback.vars.map { it.found }).containsExactly(true, false)
+            assertThat(callback.statusOk).isTrue()
+            assertThat(callback.ok).isFalse() // a variable was not found
+            val css = traces[3]
+            assertThat(css.skipped).isTrue()
+            assertThat(css.ok).isTrue()
+            assertThat(traces[0].responseHeaders["Location"]).isEqualTo("/callback?code=$fresh&state=s1")
         } finally {
             server.stop(0)
         }

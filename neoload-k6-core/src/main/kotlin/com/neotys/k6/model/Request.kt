@@ -20,6 +20,10 @@ data class Request(
     val followsRedirect: Boolean = false,
     /** HTTP status recorded by NeoLoad for this request (used to validate a replay). */
     val recordedStatus: Int? = null,
+    /** Recorded response body file, relative to the project (`recorded-responses/res_…`). */
+    val recordedResponseFile: String? = null,
+    /** Recorded response status line and headers (CRLF separated). */
+    val recordedResponseHeaders: String? = null,
 )
 
 enum class HttpMethod {

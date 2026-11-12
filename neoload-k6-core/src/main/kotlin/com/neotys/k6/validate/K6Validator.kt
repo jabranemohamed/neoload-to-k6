@@ -35,6 +35,50 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
 
     data class CheckResult(val group: String, val name: String, val passes: Int, val fails: Int)
 
+    /** A variable extracted by a traced request: NeoLoad name, ctx key, value obtained, default value. */
+    data class TraceVar(val name: String, val k6Key: String, val value: String?, val defaultValue: String?) {
+        /** The extractor matched (the value is neither missing nor the default / NOT FOUND value). */
+        val found: Boolean get() = value != null && value != defaultValue && value != "<NOT FOUND>" && value != "undefined"
+    }
+
+    /**
+     * One HTTP request of a Check User Path K6 run, as traced by the script (`nlTrace`):
+     * [id] is the index of the request in the User Path (same order as the source-map "request" nodes).
+     */
+    data class Trace(
+        val id: Int,
+        /** Iteration (0-based), -1 for teardown (End container). */
+        val iteration: Int,
+        val skipped: Boolean,
+        val recordedStatus: Int?,
+        val method: String,
+        val url: String,
+        val requestHeaders: Map<String, String>,
+        val requestBody: String,
+        val status: Int,
+        val proto: String,
+        val responseUrl: String,
+        val responseHeaders: Map<String, String>,
+        val responseBody: String,
+        val responseSize: Long,
+        val durationMs: Double,
+        val error: String?,
+        val errorCode: Int,
+        val vars: List<TraceVar>,
+        /** Epoch milliseconds when the request ended. */
+        val at: Long,
+    ) {
+        val statusOk: Boolean get() = skipped || (error == null && status > 0 &&
+            (if (recordedStatus != null) status == recordedStatus || (status < 400 && recordedStatus < 400) else status < 400))
+        val varsOk: Boolean get() = vars.all { it.found }
+        val ok: Boolean get() = statusOk && varsOk
+
+        /** Like [ok], optionally ignoring the status recorded by NeoLoad (any status < 400 is then OK). */
+        fun ok(compareRecorded: Boolean): Boolean = if (compareRecorded) ok else
+            (skipped || (error == null && status in 1..399)) && varsOk
+        val bodyTruncated: Boolean get() = responseBody.length < responseSize
+    }
+
     enum class Phase { EXPORT, INSPECT, RUN, DONE }
 
     data class Result(
@@ -56,6 +100,8 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
         val log: String,
         val durationMs: Long,
         val command: List<String>,
+        /** Per-request traces (request, response, extracted variables), in execution order. */
+        val traces: List<Trace> = emptyList(),
     ) {
         val failedRequests: Int get() = requests.count { !it.ok }
         val failedChecks: Int get() = checks.sumOf { it.fails }
@@ -176,6 +222,121 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
             return log.lineSequence().firstOrNull { it.contains("SyntaxError") || it.contains("ReferenceError") || it.contains("TypeError") }?.take(400)
         }
 
+        private val mapper = com.fasterxml.jackson.databind.ObjectMapper().apply {
+            // decoded Go escapes may leave raw characters in the JSON strings
+            configure(com.fasterxml.jackson.core.JsonParser.Feature.ALLOW_UNQUOTED_CONTROL_CHARS, true)
+        }
+
+        /**
+         * HTTP requests of a User Path in generation order: element i is the request traced with id i
+         * and the i-th "request" node of the source map (Init, Actions, End, nested containers in order).
+         */
+        @JvmStatic
+        fun requestsOf(userPath: com.neotys.k6.model.UserPath): List<com.neotys.k6.model.Request> {
+            val out = mutableListOf<com.neotys.k6.model.Request>()
+            fun walk(steps: List<com.neotys.k6.model.Step>) {
+                for (step in steps) when (step) {
+                    is com.neotys.k6.model.RequestStep -> out += step.request
+                    is com.neotys.k6.model.TransactionStep -> walk(step.transaction.steps)
+                    is com.neotys.k6.model.LoopStep -> walk(step.loop.steps)
+                    is com.neotys.k6.model.WhileStep -> walk(step.whileLoop.steps)
+                    is com.neotys.k6.model.IfStep -> { walk(step.ifThenElse.then.steps); step.ifThenElse.elseContainer?.let { walk(it.steps) } }
+                    is com.neotys.k6.model.SwitchStep -> { step.switch.cases.forEach { walk(it.steps) }; step.switch.defaultCase?.let { walk(it.steps) } }
+                    else -> {}
+                }
+            }
+            userPath.init?.let { walk(it.steps) }
+            walk(userPath.actions.steps)
+            userPath.end?.let { walk(it.steps) }
+            return out
+        }
+
+        /** Default Check User Path K6 status families and their extensions. */
+        @JvmField val STATIC_FAMILIES: Map<String, List<String>> = linkedMapOf(
+            "css" to listOf(".css"),
+            "images" to listOf(".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp"),
+            "icons" to listOf(".ico"),
+            "fonts" to listOf(".woff", ".woff2", ".ttf", ".otf", ".eot"),
+            "scripts" to listOf(".js"),
+        )
+
+        /** Lower-case extension of the last path segment of a URL (".css"), "" when there is none. */
+        @JvmStatic
+        fun extensionOf(url: String): String = com.neotys.k6.generator.RequestGenerator.extensionOf(url)
+
+        /** Reads the `@@NLTRACE@@` lines of a k6 console output file (logfmt `msg="…"` or raw). */
+        fun parseTraces(lines: Sequence<String>): List<Trace> = lines.mapNotNull { line ->
+            val i = line.indexOf("@@NLTRACE@@")
+            if (i < 0) return@mapNotNull null
+            val json = if (line.startsWith("@@NLTRACE@@")) line.removePrefix("@@NLTRACE@@") else {
+                val msg = line.indexOf("msg=\"")
+                if (msg < 0) return@mapNotNull null
+                goUnquote(line, msg + 4).removePrefix("@@NLTRACE@@")
+            }
+            runCatching { traceOf(mapper.readTree(json)) }.getOrNull()
+        }.toList()
+
+        private fun traceOf(n: com.fasterxml.jackson.databind.JsonNode): Trace {
+            fun headers(h: com.fasterxml.jackson.databind.JsonNode?): Map<String, String> {
+                val out = linkedMapOf<String, String>()
+                h?.fields()?.forEach { (k, v) -> out[k] = if (v.isArray) v.joinToString(", ") { it.asText() } else v.asText() }
+                return out
+            }
+            val req = n.get("req")
+            val res = n.get("res")
+            return Trace(
+                id = n.path("id").asInt(-1),
+                iteration = n.path("it").asInt(0),
+                skipped = n.path("skipped").asBoolean(false),
+                recordedStatus = n.path("rec").asInt(0).takeIf { it > 0 },
+                method = req?.path("method")?.asText("").orEmpty(),
+                url = req?.path("url")?.asText("").orEmpty(),
+                requestHeaders = headers(req?.get("headers")),
+                requestBody = req?.path("body")?.asText("").orEmpty(),
+                status = res?.path("status")?.asInt(0) ?: 0,
+                proto = res?.path("proto")?.asText("").orEmpty(),
+                responseUrl = res?.path("url")?.asText("").orEmpty(),
+                responseHeaders = headers(res?.get("headers")),
+                responseBody = res?.path("body")?.asText("").orEmpty(),
+                responseSize = res?.path("size")?.asLong(0) ?: 0,
+                durationMs = res?.path("duration")?.asDouble(0.0) ?: 0.0,
+                error = res?.path("error")?.asText("")?.ifEmpty { null },
+                errorCode = res?.path("errorCode")?.asInt(0) ?: 0,
+                vars = n.path("vars").map { v ->
+                    TraceVar(v.path(0).asText(), v.path(1).asText(),
+                        v.get(2)?.takeUnless { it.isNull }?.asText(), v.get(3)?.takeUnless { it.isNull }?.asText())
+                },
+                at = n.path("at").asLong(0),
+            )
+        }
+
+        /** Decodes the Go-quoted string starting at [quote] (the opening `"`) of a logfmt line. */
+        internal fun goUnquote(s: String, quote: Int): String {
+            val sb = StringBuilder()
+            var i = quote + 1
+            while (i < s.length) {
+                val c = s[i]
+                if (c == '"') break
+                if (c == '\\' && i + 1 < s.length) {
+                    val e = s[i + 1]
+                    when (e) {
+                        'n' -> sb.append('\n'); 't' -> sb.append('\t'); 'r' -> sb.append('\r')
+                        '"' -> sb.append('"'); '\\' -> sb.append('\\'); '/' -> sb.append('/')
+                        'u' -> if (i + 5 < s.length) { sb.append(s.substring(i + 2, i + 6).toInt(16).toChar()); i += 4 }
+                        'U' -> if (i + 9 < s.length) { sb.appendCodePoint(s.substring(i + 2, i + 10).toInt(16)); i += 8 }
+                        'a' -> sb.append('\u0007'); 'b' -> sb.append('\b'); 'f' -> sb.append('\u000C'); 'v' -> sb.append('\u000B')
+                        'x' -> if (i + 3 < s.length) { sb.append(s.substring(i + 2, i + 4).toInt(16).toChar()); i += 2 }
+                        else -> { sb.append('\\').append(e) }
+                    }
+                    i += 2
+                    continue
+                }
+                sb.append(c)
+                i++
+            }
+            return sb.toString()
+        }
+
         fun missingExtension(log: String, script: String?): String? {
             val unknown = Regex("unknown (?:dependency|module)\\s*:?\\s*(k6/x/[a-z0-9/_-]+)").find(log)?.groupValues?.get(1)
                 ?: if (script != null && script.contains("k6/x/kafka") && log.contains("k6/x/kafka")) "k6/x/kafka" else null
@@ -201,6 +362,12 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
         workDir: Path = Files.createTempDirectory("neoload-k6-validate-"),
         /** Like NeoLoad's Check User Path, do not play think times (sleep() becomes a no-op). */
         skipThinkTimes: Boolean = true,
+        /** Iterations of the Actions (Init is played before the first one, End once at the end). */
+        iterations: Int = 1,
+        /** Static requests not played, by URL extension (".css", ".jpg"…); requests with extractors are always played. */
+        ignoreExtensions: Set<String> = emptySet(),
+        /** Request and response bodies kept in the traces are cut at this many characters. */
+        bodyLimit: Int = 262_144,
         onPhase: (Phase) -> Unit = {},
         onLog: (String) -> Unit = {},
     ): Result {
@@ -217,6 +384,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
             generateReadme = false,
             generateReport = false,
             validationTags = true,
+            validationIgnoreExtensions = ignoreExtensions,
         ))
         val script = outDir.resolve("scripts").resolve("${SanitizeName.toFileName(userPathName)}.js")
         if (!Files.exists(script)) {
@@ -226,7 +394,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
         }
         if (skipThinkTimes) withoutThinkTimes(script)
         val scriptText = runCatching { Files.readString(script) }.getOrNull()
-        val envArgs = env.flatMap { (k, v) -> listOf("--env", "$k=$v") }
+        val envArgs = (env + ("NL_BODY_LIMIT" to bodyLimit.toString())).flatMap { (k, v) -> listOf("--env", "$k=$v") }
 
         // 1. The script loads (syntax, imports, init code)
         onPhase(Phase.INSPECT)
@@ -242,20 +410,28 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
         // 2. One iteration with one VU
         onPhase(Phase.RUN)
         val jsonOut = workDir.resolve("k6-points.json")
+        val consoleOut = workDir.resolve("k6-console.log")
         Files.deleteIfExists(jsonOut)
-        val runCmd = listOf(k6Binary, "run", "--vus", "1", "--iterations", "1", "--no-color", "--quiet",
-            "--no-usage-report", "--no-thresholds", "--summary-mode", "disabled", "--out", "json=$jsonOut") + envArgs + listOf(script.toString())
+        Files.deleteIfExists(consoleOut)
+        val runCmd = listOf(k6Binary, "run", "--vus", "1", "--iterations", iterations.coerceAtLeast(1).toString(), "--no-color", "--quiet",
+            "--no-usage-report", "--no-thresholds", "--summary-mode", "disabled", "--out", "json=$jsonOut",
+            "--console-output", consoleOut.toString()) + envArgs + listOf(script.toString())
         logLine("")
         logLine("$ " + runCmd.joinToString(" ") { if (it.contains(' ')) "'$it'" else it })
         val run = exec(runCmd, outDir, timeoutSeconds, ::logLine)
-        val (requests, checks, iterations) = if (Files.exists(jsonOut)) {
+        val (requests, checks, iterationsDone) = if (Files.exists(jsonOut)) {
             Files.newBufferedReader(jsonOut).use { parseJsonOutput(it.lineSequence()) }
         } else Triple(emptyList(), emptyList(), 0)
+        val traces = if (Files.exists(consoleOut)) Files.newBufferedReader(consoleOut).use { parseTraces(it.lineSequence()) } else emptyList()
+        // the console file also holds the script's own console.log/warn lines: show them in the log
+        if (Files.exists(consoleOut)) Files.newBufferedReader(consoleOut).useLines { lines ->
+            lines.filter { !it.contains("@@NLTRACE@@") }.forEach(::logLine)
+        }
         val error = if (run.exitCode != 0 || run.timedOut) firstError(log.toString()) else null
         onPhase(Phase.DONE)
-        return Result(userPathName, script, true, true, run.exitCode, run.timedOut, requests, checks, iterations,
+        return Result(userPathName, script, true, true, run.exitCode, run.timedOut, requests, checks, iterationsDone,
             error ?: if (run.timedOut) "Itération interrompue après $timeoutSeconds s" else null,
-            missingExtension(log.toString(), scriptText), log.toString(), System.currentTimeMillis() - started, runCmd)
+            missingExtension(log.toString(), scriptText), log.toString(), System.currentTimeMillis() - started, runCmd, traces)
     }
 
     /**

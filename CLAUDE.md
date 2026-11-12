@@ -155,24 +155,39 @@ Le mapping élément → lignes vient de marqueurs `// @nl:begin:<kind>:<name>` 
 `K6Generator` quand `sourceMap = true`, puis extraits et supprimés par `SourceMapExtractor` (voir
 `generator/SourceMap.kt`). Les scripts exportés en fichiers ne contiennent jamais ces marqueurs.
 
-#### Bouton « Valider k6 » (équivalent du « Check User Path » NeoLoad)
+#### Bouton « Check User Path K6 » (équivalent du « Check User Path » NeoLoad)
 
-Le bouton **Valider k6** des onglets K6 / K6 Kafka / K6 SQL ouvre `K6ValidationDialog` (non modal) ;
-le moteur est `validate/K6Validator.kt` (core, réutilisable hors GUI) :
+Le bouton **Check User Path K6** des onglets K6 / K6 Kafka / K6 SQL ouvre `K6CheckUserPathDialog` (non modal),
+calqué sur le Check User Path de NeoLoad ; le moteur est `validate/K6Validator.kt` (core) :
 
-1. le parcours est exporté dans un dossier temporaire (`ConversionConfig.validationTags = true` : chaque requête
-   porte le tag `nl_recorded` = statut HTTP enregistré par NeoLoad, `recordedResponseCode`) ;
-2. `k6 inspect` vérifie que le script se charge (erreur de syntaxe, extension absente → message explicite,
-   ex. binaire xk6-kafka) ;
-3. `k6 run --vus 1 --iterations 1 --out json=…` joue une itération ; par défaut les `sleep()` sont neutralisés
-   comme le Check User Path (case « Ignorer les temps de réflexion »), délai max réglable.
+1. le parcours est exporté dans un dossier temporaire en **mode vérification**
+   (`ConversionConfig.validationTags = true`) : chaque requête porte le tag `nl_recorded` (statut enregistré,
+   `recordedResponseCode`) et est suivie de `nlTrace(id, res, ctx, vars, skipped, rec)`, qui écrit sur la console
+   `@@NLTRACE@@{json}` (requête envoyée : méthode, URL, en-têtes, corps ; réponse : statut, en-têtes, corps coupé à
+   `__ENV.NL_BODY_LIMIT`, durée, erreur ; variables extraites : nom NeoLoad, clé `ctx`, valeur, valeur par défaut).
+   `id` = rang de la requête dans le parcours, même ordre que les nœuds `request` du source map
+   (`K6Validator.requestsOf`). Les scripts exportés normalement ne contiennent jamais cette trace ;
+2. `k6 inspect`, puis `k6 run --vus 1 --iterations N --console-output k6-console.log --out json=…` ; les lignes
+   logfmt de la console sont décodées (`goUnquote`, y compris `\U00xxxxxx`) puis lues avec Jackson (`parseTraces`).
 
-Résultat : tableau **Requêtes** (transaction, méthode, requête, statut k6, statut **enregistré**, durée, erreur ;
-vert si le statut est celui de l'enregistrement ou si les deux sont < 400, rouge sinon), tableau **Checks**,
-**Journal k6** complet. Double-clic sur une requête → sélection de sa transaction dans l'arbre de l'onglet.
-Le binaire k6 (auto-détecté, ou choisi pour un k6 xk6-kafka/xk6-sql), les variables `--env` et l'option think
-times sont mémorisés (`Preferences`). Le code d'erreur k6 `1000 + statut` des réponses 4xx/5xx n'est pas compté
-comme une erreur réseau. Vérifié sur le projet SMK (OAuth Okta + SSO, 124 requêtes) : 124/124 conformes.
+Fenêtre : barre (parcours, **Lancer**, **Options…**, verdict), **arbre** du parcours comme l'onglet K6
+(Init / Actions, ou « Actions · itération k » si N > 1 / End ; ✔ vert, ✖ rouge remonté aux conteneurs, « – ignorée »,
+○ non jouée), **tableau** des requêtes dans l'ordre d'exécution (temps, action, statut, enregistré, durée, itération),
+synchronisé avec l'arbre, et onglets **Détails** (verdict, statut k6/enregistré, URL jouée, redirection NeoLoad,
+variables trouvées, lignes k6), **Requête** (envoyée, JSON indenté), **Réponse** (statut + en-têtes ; sous-onglets
+Corps, Rendu HTML simplifié sans scripts/images, **Enregistré (NeoLoad)** = `recorded-responses/res_…` +
+en-têtes `responseHeaders` du projet), **Variables** (NeoLoad / `ctx.x` / valeur / ✔✖, infobulles de
+`VariableCheck`), **Code k6** (lignes surlignées) et **Journal k6**. Double-clic ou « Voir dans l'onglet K6 » →
+surlignage dans l'onglet K6 (le parcours y est sélectionné si besoin). Une requête est ✖ si erreur k6, statut ≠
+enregistré (sauf deux statuts < 400) ou variable non trouvée (valeur par défaut / `<NOT FOUND>`).
+
+**Options…** (`K6CheckOptionsDialog`, mémorisées par `Preferences`) : binaire k6, variables `--env`, délai max,
+**Jouer N itération(s) des Actions** (Init au 1er tour, End une fois), think times, comparaison aux statuts
+enregistrés, corps conservés (Ko), **ressources statiques ignorées** par extension (`.css`, images
+`.jpg .jpeg .png .gif .webp .svg .bmp`, icônes `.ico` cochés par défaut ; polices, `.js`, autres extensions au choix),
+avec le décompte pour le parcours. Une requête statique qui porte un extracteur est toujours jouée. Vérifié sur SMK :
+CDT01 – Navigation 103 requêtes conformes + 21 ignorées (124) ; CDT04 « Liste vide » montre `/contact-lists/undefined`
+(variable `Contact_List_ID.ID`).
 
 #### Bouton « Vérifier la conversion » (variables NeoLoad → k6)
 
@@ -264,7 +279,8 @@ tab | tab-kafka | tab-sql             # sélectionne l'onglet K6, K6 Kafka ou K6
 tab-userpaths                         # revient sur User Paths
 select Parcours|Actions|Tx|/api/x     # sélectionne un nœud de l'arbre NeoLoad (libellés séparés par |)
 k6select Configuration Kafka|TLS      # sélectionne un nœud de l'arbre du panneau K6 affiché
-k6validate                            # clique « Valider k6 » dans le panneau K6 affiché
+k6validate                            # ouvre « Check User Path K6 » dans le panneau K6 affiché
+cuprun | cuprow 15 | cuptab Réponse   # lance la vérification, sélectionne la ligne 15, choisit un onglet (Détails, Requête, Réponse, Rendu HTML, Variables, Code k6…)
 k6check                               # clique « Vérifier la conversion » dans le panneau K6 affiché
 view-design | view-runtime            # clique Design / Runtime dans la navigation principale
 tab-runtime                           # sélectionne l'onglet K6 de la vue Runtime
@@ -538,7 +554,8 @@ neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 ├── K6RuntimeTabInjector.java   # Onglet K6 dans le JTabbedPane Runtime + sync liste scénarios / table populations
 ├── K6ScenarioPanel.java        # Panneau Runtime : combo scénario, arbre populations/politiques, fichier de scénario k6
 ├── K6LivePanel.java            # Panneau : combo parcours, arbre NeoLoad, code K6, avertissements
-├── K6ValidationDialog.java     # « Valider k6 » : export + k6 inspect + 1 itération, statuts comparés à l'enregistrement
+├── K6CheckUserPathDialog.java  # « Check User Path K6 » : arbre, requêtes jouées, requête/réponse/variables/code
+├── K6CheckOptionsDialog.java   # Options : binaire, --env, itérations, think times, ressources statiques ignorées
 ├── K6ConversionCheckDialog.java # « Vérifier la conversion » : variable NeoLoad / variable k6 / état
 └── JsCodeView.java             # Vue code JS (coloration, numéros de ligne, surlignage de plage)
 
@@ -558,7 +575,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 50 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
+# 51 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles
 ```
 

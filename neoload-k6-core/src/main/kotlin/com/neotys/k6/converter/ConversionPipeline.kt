@@ -175,6 +175,7 @@ class ConversionPipeline {
                 scenario = scenario,
                 embedScenario = false, // scenarios are written as separate files
                 validationTags = config.validationTags,
+                ignoreExtensions = config.validationIgnoreExtensions,
             )
             scripts.add(script)
 

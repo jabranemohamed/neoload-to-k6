@@ -872,6 +872,8 @@ class NeoLoadXmlParser {
             followRedirects = el.getAttribute("followRedirects") != "false",
             followsRedirect = el.getAttribute("actionType") == "2",
             recordedStatus = el.getAttribute("recordedResponseCode").toIntOrNull(),
+            recordedResponseFile = getChildText(el, "responsePageFileDescription")?.trim()?.ifEmpty { null },
+            recordedResponseHeaders = getChildText(el, "responseHeaders")?.trim()?.ifEmpty { null },
             extractors = extractors,
             assertions = assertions,
         ))

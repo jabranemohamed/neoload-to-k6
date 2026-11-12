@@ -465,7 +465,8 @@ final class K6DesignTabInjector {
     //   tab | tab-kafka | tab-sql   select a K6 tab     tab-userpaths     back to User Paths
     //   select A|B|C      select a node of NeoLoad's User Path tree by labels (e.g. MyPath|Actions|Tx|/login)
     //   k6select A|B      select a node of the displayed K6 panel's own tree (e.g. Configuration Kafka|Identifiants SASL)
-    //   k6validate        click « Valider k6 »    k6check   click « Vérifier la conversion » of the displayed K6 panel
+    //   k6validate        open « Check User Path K6 »    k6check   open « Vérifier la conversion » of the displayed K6 panel
+    //   cuprun | cuprow N | cuptab Réponse   run the Check User Path K6 window, select its row N, select a details tab
     //   view-design | view-runtime | view-results   click NeoLoad's main navigation buttons
     //   tab-runtime       select the K6 tab of the Runtime view      rtselect Pop|Charge   select in its tree
     //   capture           write ~/.neotys/neoload-k6-capture.png
@@ -507,9 +508,17 @@ final class K6DesignTabInjector {
                 } else if (c.equals("k6check")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.openCheck();
-                } else if (c.equals("k6validate")) {
+                } else if (c.equals("k6validate") || c.equals("k6checkup")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.openValidation();
+                } else if (c.equals("cuprun") || c.startsWith("cuprow ") || c.startsWith("cuptab ")) {
+                    K6LivePanel showing = showingPanel();
+                    K6CheckUserPathDialog d = showing == null ? null : showing.checkUserPathDialog();
+                    if (d != null) {
+                        if (c.equals("cuprun")) d.runCheck();
+                        else if (c.startsWith("cuprow ")) d.selectRow(Integer.parseInt(c.substring(7).trim()));
+                        else d.selectTab(c.substring(7).trim());
+                    }
                 } else if (c.startsWith("k6select ")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.selectByNames(java.util.Arrays.asList(c.substring(9).split("\\|")));

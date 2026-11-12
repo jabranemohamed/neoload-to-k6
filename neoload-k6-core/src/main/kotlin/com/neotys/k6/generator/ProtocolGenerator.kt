@@ -43,6 +43,10 @@ data class GeneratorContext(
     val trackLastResponse: Boolean = false,
     /** Add the recorded HTTP status as a request tag (nl_recorded) — used by the k6 validation */
     val validationTags: Boolean = false,
+    /** Validation mode: requests whose URL ends with one of these extensions (".css"…) are not played. */
+    val ignoreExtensions: Set<String> = emptySet(),
+    /** Validation mode: index of the next HTTP request (same order as the source-map "request" nodes). */
+    var traceIndex: Int = 0,
     /** Variable name → User Paths of the project that extract/define it (hint for unresolved references) */
     val definedElsewhere: Map<String, List<String>> = emptyMap(),
     val requestCounter: RequestCounter = RequestCounter(),
