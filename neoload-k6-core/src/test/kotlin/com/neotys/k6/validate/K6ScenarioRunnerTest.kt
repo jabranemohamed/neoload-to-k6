@@ -1,0 +1,149 @@
+package com.neotys.k6.validate
+
+import com.neotys.k6.model.*
+import com.sun.net.httpserver.HttpServer
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Assumptions.assumeTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.net.InetSocketAddress
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+import kotlin.io.path.writeText
+
+/** "Lancer" of the Runtime K6 tab: scaled scenario, planned duration, live metrics of a real k6 run. */
+class K6ScenarioRunnerTest {
+
+    @TempDir
+    lateinit var tempDir: Path
+
+    @Test
+    fun `scales every load policy and keeps at least one VU`() {
+        val scenario = Scenario("S", populations = listOf(
+            PopulationPolicy("A", ConstantLoad(70, "10m"), duration = "16h25m"),
+            PopulationPolicy("B", RampupLoad(minUsers = 14, maxUsers = 70, incrementUsers = 14, incrementEvery = "1m")),
+            PopulationPolicy("C", PeaksLoad(ConstantLoad(2, "1m"), ConstantLoad(30, "1m"))),
+            PopulationPolicy("D", CustomLoad(listOf(LoadNode(0, 0), LoadNode(60, 40)), maxUsers = 40)),
+        ))
+        val scaled = K6ScenarioRunner.scale(scenario, 10)
+        assertThat((scaled.populations[0].loadPolicy as ConstantLoad).users).isEqualTo(7)
+        val ramp = scaled.populations[1].loadPolicy as RampupLoad
+        assertThat(listOf(ramp.minUsers, ramp.maxUsers, ramp.incrementUsers)).containsExactly(1, 7, 1)
+        val peaks = scaled.populations[2].loadPolicy as PeaksLoad
+        assertThat(listOf(peaks.minimum.users, peaks.maximum.users)).containsExactly(1, 3)
+        assertThat((scaled.populations[3].loadPolicy as CustomLoad).nodes.map { it.users }).containsExactly(0, 4)
+        assertThat(scaled.populations.sumOf { K6ScenarioRunner.maxUsers(it.loadPolicy) }).isEqualTo(7 + 7 + 3 + 4)
+        assertThat(K6ScenarioRunner.plannedSeconds(scenario.populations[0])).isEqualTo(16 * 3600L + 25 * 60)
+        assertThat(K6ScenarioRunner.plannedSeconds(PopulationPolicy("E", ConstantLoad(1, "1m"), startDelay = "30s", duration = "2m"))).isEqualTo(150)
+        assertThat(K6ScenarioRunner.plannedSeconds(PopulationPolicy("F", ConstantLoad(1, "1m"), durationPolicy = ByIterations(5)))).isNull()
+    }
+
+    @Test
+    fun `reads the thresholds of a generated scenario file`() {
+        val content = """
+            export const options = {
+              scenarios: { a: { executor: 'constant-vus', vus: 1, duration: '1m' } },
+              thresholds: {
+                'http_req_duration': ['p(95)<2000'],
+                'http_req_failed': ['rate<0.01'],
+              },
+            };
+        """.trimIndent()
+        assertThat(K6ScenarioRunner.thresholdsOf(content))
+            .containsExactly("http_req_duration" to "p(95)<2000", "http_req_failed" to "rate<0.01")
+    }
+
+    @Test
+    fun `runs a scaled scenario with k6 and reports live metrics until the max duration`() {
+        val k6 = K6Validator.findK6()
+        assumeTrue(k6 != null, "k6 is not installed")
+
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/ok") { ex -> val b = "ok".toByteArray(); ex.sendResponseHeaders(200, b.size.toLong()); ex.responseBody.use { it.write(b) } }
+        server.createContext("/ko") { ex -> ex.sendResponseHeaders(500, -1); ex.close() }
+        server.start()
+        try {
+            val port = server.address.port
+            val dir = tempDir.resolve("Run")
+            Files.createDirectories(dir)
+            dir.resolve("Run.nlp").writeText("project.name=Run\nproject.config.path=config.zip\nproject.config.storage=ZIP\n")
+            val repository = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <repository>
+                  <http-server hostname="127.0.0.1" port="$port" ssl="false" uid="local"/>
+                  <virtual-user errorPolicy="DO_NOTHING" failedAssertionPolicy="DO_NOTHING" type="LEGACY" uid="Parcours">
+                    <init-container element-number="1" execution-type="0" weightsEnabled="false"/>
+                    <actions-container element-number="1" execution-type="0" weightsEnabled="false">
+                      <weighted-embedded-action uid="tx"/>
+                    </actions-container>
+                    <end-container element-number="1" execution-type="0" weightsEnabled="false"/>
+                  </virtual-user>
+                  <basic-logical-action-container element-number="1" execution-type="0" name="01 - Home" uid="tx" weightsEnabled="false">
+                    <weighted-embedded-action uid="r1"/>
+                    <weighted-embedded-action uid="r2"/>
+                    <weighted-embedded-action uid="d1"/>
+                  </basic-logical-action-container>
+                  <http-action actionType="1" method="GET" name="/ok" path="/ok" serverUid="local" uid="r1"/>
+                  <http-action actionType="1" method="GET" name="/ko" path="/ko" serverUid="local" uid="r2"/>
+                  <delay-action delay="200" name="Delay" uid="d1"/>
+                  <population uid="Pop"><split factor="100.0" virtualUserUid="Parcours"/></population>
+                </repository>
+            """.trimIndent()
+            val scenarioXml = """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <scenarios>
+                  <scenario uid="Local" slaProfileEnabled="false">
+                    <population-policy name="Pop">
+                      <duration-policy-entry iterations="1" time="60" timeUnit="0" type="2"/>
+                      <volume-policy-entry><constant-volume-policy iterationNumber="1" userNumber="10"/></volume-policy-entry>
+                    </population-policy>
+                  </scenario>
+                </scenarios>
+            """.trimIndent()
+            ZipOutputStream(Files.newOutputStream(dir.resolve("config.zip"))).use { zip ->
+                zip.putNextEntry(ZipEntry("repository.xml")); zip.write(repository.toByteArray()); zip.closeEntry()
+                zip.putNextEntry(ZipEntry("scenario.xml")); zip.write(scenarioXml.toByteArray()); zip.closeEntry()
+            }
+
+            val runner = K6ScenarioRunner()
+            val options = K6ScenarioRunner.Options(k6Binary = k6!!, loadPercent = 20, maxDurationSeconds = 4)
+            val prepared = runner.prepare(dir, "Local", options, tempDir.resolve("work"))
+            assertThat(prepared.neoloadMaxVus).isEqualTo(10)
+            assertThat(prepared.maxVus).isEqualTo(2)
+            assertThat(prepared.plannedSeconds).isEqualTo(4)
+            assertThat(prepared.targets).containsExactly("http://127.0.0.1:$port")
+            assertThat(prepared.populationKeys).containsEntry("Pop", "pop")
+            assertThat(prepared.scenarioContent).contains("vus: 2,")
+
+            val log = StringBuilder()
+            val run = runner.start(prepared, options) { synchronized(log) { log.appendLine(it) } }
+            val deadline = System.currentTimeMillis() + 90_000
+            while (!run.finished && System.currentTimeMillis() < deadline) Thread.sleep(250)
+            val s = run.snapshot()
+
+            assertThat(run.finished).withFailMessage(log.toString()).isTrue()
+            assertThat(s.state).withFailMessage("${s.error}\n$log").isEqualTo(K6ScenarioRunner.State.FINISHED)
+            assertThat(s.stoppedAtMaxDuration).isTrue()
+            assertThat(s.requests).withFailMessage(log.toString()).isGreaterThan(0)
+            assertThat(s.iterations).isGreaterThan(0)
+            assertThat(s.points).isNotEmpty()
+            val pop = s.populations.single()
+            assertThat(pop.population).isEqualTo("Pop")
+            assertThat(pop.requests).isGreaterThan(0)
+            assertThat(pop.errors).isGreaterThan(0)
+            val home = s.groups.single { it.name == "01 - Home" }
+            assertThat(home.count).isGreaterThan(0)
+            assertThat(home.errors).isGreaterThan(0)
+            assertThat(s.errors.map { it.request to it.status }).contains("GET /ko" to 500)
+            assertThat(s.errorRate).isBetween(0.3, 0.7)
+            // the clock and the VUs stop with the test
+            assertThat(s.vus).isEqualTo(0)
+            Thread.sleep(1500)
+            assertThat(run.snapshot().elapsedSeconds).isEqualTo(s.elapsedSeconds)
+        } finally {
+            server.stop(0)
+        }
+    }
+}

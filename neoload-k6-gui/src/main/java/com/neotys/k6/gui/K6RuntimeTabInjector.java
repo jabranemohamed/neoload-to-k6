@@ -198,7 +198,7 @@ final class K6RuntimeTabInjector {
     }
 
     // =====================================================================
-    // Debug channel: view-runtime | view-design | tab-runtime | rtselect A|B
+    // Debug channel: view-runtime | view-design | tab-runtime | rtselect A|B | rtset load=30 max=40s | rtrun | rtstop | rttab Transactions
     // =====================================================================
 
     static boolean handleDebug(String c) {
@@ -286,6 +286,20 @@ final class K6RuntimeTabInjector {
                         + " tip=" + comp.getToolTipText() + " acc=" + (comp.getAccessibleContext() == null ? null : comp.getAccessibleContext().getAccessibleName())
                         + " at " + p.x + "," + p.y + " " + comp.getWidth() + "x" + comp.getHeight() + " listeners=" + comp.getMouseListeners().length);
             }
+            return true;
+        }
+        if (c.startsWith("rtset ")) {
+            if (panel != null) panel.setRunOptions(c.substring(6));
+            return true;
+        }
+        if (c.equals("rtrun") || c.equals("rtrun-confirm")) {
+            // "Lancer" of the Runtime K6 tab (rtrun skips the confirmation, for the debug channel only)
+            if (panel != null) panel.launch(c.equals("rtrun-confirm"));
+            return true;
+        }
+        if (c.equals("rtstop") || c.startsWith("rttab ")) {
+            K6LiveRunDialog d = panel == null ? null : panel.liveRunDialog();
+            if (d != null) { if (c.equals("rtstop")) d.stopRun(); else d.selectTab(c.substring(6).trim()); }
             return true;
         }
         if (c.startsWith("rtselect ")) {

@@ -43,6 +43,11 @@ class K6ScenarioPanel extends JPanel {
     private final JButton refreshButton = new JButton("Actualiser");
     private final JButton copyButton = new JButton("Copier");
     private final JButton saveButton = new JButton("Enregistrer…");
+    private final JButton launchButton = new JButton("Lancer");
+    private final JButton runOptionsButton = new JButton("Options…");
+    private final K6LiveRunDialog.RunOptions runOptions = K6LiveRunDialog.RunOptions.load();
+    private volatile boolean launching;
+    private K6LiveRunDialog liveDialog;
     private final DefaultMutableTreeNode rootNode = new DefaultMutableTreeNode("root");
     private final DefaultTreeModel treeModel = new DefaultTreeModel(rootNode);
     private final JTree tree = new JTree(treeModel);
@@ -82,6 +87,14 @@ class K6ScenarioPanel extends JPanel {
         saveButton.setToolTipText("Enregistrer le fichier de scénario k6 (.js) — à placer dans scenarios/ à côté de scripts/");
         saveButton.addActionListener(e -> saveScript());
         left.add(saveButton);
+        launchButton.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(46, 150, 80)));
+        launchButton.setFont(launchButton.getFont().deriveFont(Font.BOLD));
+        launchButton.setToolTipText("Lancer le scénario avec k6 sur cette machine (charge réduite, durée max) et suivre l'exécution en direct");
+        launchButton.addActionListener(e -> launch(true));
+        left.add(launchButton);
+        runOptionsButton.setToolTipText("Charge (% des VU NeoLoad), durée max, think times, SLA, tableau de bord web k6");
+        runOptionsButton.addActionListener(e -> editRunOptions());
+        left.add(runOptionsButton);
         toolbar.add(left, BorderLayout.WEST);
 
         JPanel statusRow = new JPanel(new BorderLayout(8, 0));
@@ -364,6 +377,145 @@ class K6ScenarioPanel extends JPanel {
     private void setButtonsEnabled(boolean enabled) {
         copyButton.setEnabled(enabled);
         saveButton.setEnabled(enabled);
+        launchButton.setEnabled(enabled && !launching);
+        runOptionsButton.setEnabled(enabled);
+    }
+
+    // =====================================================================
+    // Local k6 run ("Lancer")
+    // =====================================================================
+
+    private int neoloadMaxVus(String scenarioName) {
+        LiveConverter.LoadedProject lp = loaded;
+        if (lp == null) return 0;
+        return lp.getProject().getScenarios().stream().filter(sc -> sc.getName().equals(scenarioName)).findFirst()
+                .map(sc -> sc.getPopulations().stream().mapToInt(p -> com.neotys.k6.validate.K6ScenarioRunner.maxUsers(p.getLoadPolicy())).sum())
+                .orElse(0);
+    }
+
+    private String scenarioDuration(String scenarioName) {
+        LiveConverter.LoadedProject lp = loaded;
+        if (lp == null) return null;
+        Long max = lp.getProject().getScenarios().stream().filter(sc -> sc.getName().equals(scenarioName)).findFirst()
+                .map(sc -> sc.getPopulations().stream().map(com.neotys.k6.validate.K6ScenarioRunner::plannedSeconds)
+                        .filter(Objects::nonNull).max(Long::compare).orElse(null))
+                .orElse(null);
+        return max == null ? null : K6LiveRunDialog.fmt(max);
+    }
+
+    private void editRunOptions() {
+        String sc = selectedScenario();
+        runOptions.edit(this, sc == null ? 0 : neoloadMaxVus(sc), sc == null ? null : scenarioDuration(sc));
+    }
+
+    /** "Lancer": export + scaled scenario in the background, confirmation, then k6 run with the live window. */
+    void launch(boolean confirm) {
+        if (liveDialog != null && liveDialog.isDisplayable() && liveDialog.isRunning()) {
+            liveDialog.toFront();
+            return;
+        }
+        final String scenarioName = selectedScenario();
+        final String dir = projectDir;
+        if (scenarioName == null || dir == null || launching) return;
+        final com.neotys.k6.validate.K6ScenarioRunner.Options options = runOptions.toRunner();
+        if (options.getK6Binary().isEmpty()) {
+            JOptionPane.showMessageDialog(this, "Binaire k6 introuvable : installez k6 (brew install k6) ou indiquez son chemin "
+                    + "dans les options du Check User Path K6.", "Lancer le scénario", JOptionPane.ERROR_MESSAGE);
+            return;
+        }
+        launching = true;
+        launchButton.setEnabled(false);
+        setStatus("Préparation du lancement de « " + scenarioName + " » : export des parcours et du scénario…", false);
+        new Thread(() -> {
+            com.neotys.k6.validate.K6ScenarioRunner runner = new com.neotys.k6.validate.K6ScenarioRunner();
+            com.neotys.k6.validate.K6ScenarioRunner.Prepared prepared;
+            try {
+                java.nio.file.Path work = java.nio.file.Paths.get(System.getProperty("java.io.tmpdir"), "neoload-k6-run",
+                        scenarioName.replaceAll("[^A-Za-z0-9._-]+", "_"));
+                prepared = runner.prepare(java.nio.file.Paths.get(dir), scenarioName, options, work);
+            } catch (Throwable ex) {
+                NeoLoadK6Agent.log("K6 runtime tab: launch preparation failed: " + ex);
+                SwingUtilities.invokeLater(() -> {
+                    launching = false;
+                    launchButton.setEnabled(true);
+                    setStatus("Lancement impossible : " + ex.getMessage(), true);
+                });
+                return;
+            }
+            final com.neotys.k6.validate.K6ScenarioRunner.Prepared p = prepared;
+            SwingUtilities.invokeLater(() -> {
+                launching = false;
+                launchButton.setEnabled(true);
+                if (confirm && !confirmLaunch(p, options)) { setStatus("Lancement annulé.", false); return; }
+                startRun(runner, p, options);
+            });
+        }, "K6-Run-Prepare").start();
+    }
+
+    private boolean confirmLaunch(com.neotys.k6.validate.K6ScenarioRunner.Prepared p, com.neotys.k6.validate.K6ScenarioRunner.Options o) {
+        StringBuilder targets = new StringBuilder();
+        for (String t : p.getTargets()) targets.append("<li>").append(esc(t)).append("</li>");
+        String msg = "<html><body style='width:460px'><b>Lancer « " + esc(p.getScenarioName()) + " » avec k6 sur cette machine ?</b><br><br>"
+                + "Charge : <b>" + p.getMaxVus() + " VU</b> max (" + o.getLoadPercent() + " % des " + p.getNeoloadMaxVus() + " VU NeoLoad)<br>"
+                + "Durée : <b>" + (p.getPlannedSeconds() == null ? "durée du scénario" : K6LiveRunDialog.fmt(p.getPlannedSeconds())) + "</b>"
+                + (o.getMaxDurationSeconds() > 0 ? " (arrêt automatique à " + K6LiveRunDialog.fmt(o.getMaxDurationSeconds()) + ")" : "") + "<br>"
+                + "Think times : " + (o.getThinkTimes() ? "joués" : "non joués") + " · SLA : " + (o.getApplySla() ? "appliqués" : "ignorés") + "<br><br>"
+                + "<font color='#c62828'>Le test envoie de vraies requêtes à :</font><ul>" + targets + "</ul></body></html>";
+        return JOptionPane.showConfirmDialog(this, msg, "Lancer le scénario", JOptionPane.OK_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE)
+                == JOptionPane.OK_OPTION;
+    }
+
+    private void startRun(com.neotys.k6.validate.K6ScenarioRunner runner, com.neotys.k6.validate.K6ScenarioRunner.Prepared p,
+                          com.neotys.k6.validate.K6ScenarioRunner.Options o) {
+        final List<String> early = Collections.synchronizedList(new ArrayList<>());
+        final K6LiveRunDialog[] holder = new K6LiveRunDialog[1];
+        com.neotys.k6.validate.K6ScenarioRunner.Run run;
+        try {
+            run = runner.start(p, o, line -> {
+                K6LiveRunDialog d = holder[0];
+                if (d != null) d.appendLog(line); else early.add(line);
+                return kotlin.Unit.INSTANCE;
+            });
+        } catch (Throwable ex) {
+            NeoLoadK6Agent.log("K6 runtime tab: k6 run failed to start: " + ex);
+            setStatus("k6 n'a pas pu démarrer : " + ex.getMessage(), true);
+            return;
+        }
+        List<String> copy;
+        synchronized (early) { copy = new ArrayList<>(early); }
+        holder[0] = new K6LiveRunDialog(SwingUtilities.getWindowAncestor(this), run, p, o.getWebDashboard(), copy,
+                pop -> selectByNames(Collections.singletonList(pop)));
+        synchronized (early) { for (int i = copy.size(); i < early.size(); i++) holder[0].appendLog(early.get(i)); }
+        liveDialog = holder[0];
+        liveDialog.setVisible(true);
+        setStatus("Scénario « " + p.getScenarioName() + " » lancé avec k6 (" + p.getMaxVus() + " VU max).", false);
+    }
+
+    /** Debug channel: "rtset load=30 max=40s think=false sla=true web=false" (in memory, not saved). */
+    void setRunOptions(String spec) {
+        for (String kv : spec.trim().split("\\s+")) {
+            int eq = kv.indexOf('=');
+            if (eq <= 0) continue;
+            String k = kv.substring(0, eq), v = kv.substring(eq + 1);
+            switch (k) {
+                case "load": runOptions.loadPercent = Math.max(1, Math.min(100, Integer.parseInt(v))); break;
+                case "max": runOptions.maxDuration = v; break;
+                case "think": runOptions.thinkTimes = Boolean.parseBoolean(v); break;
+                case "sla": runOptions.applySla = Boolean.parseBoolean(v); break;
+                case "web": runOptions.webDashboard = Boolean.parseBoolean(v); break;
+                default: break;
+            }
+        }
+        NeoLoadK6Agent.log("K6 runtime tab: run options load=" + runOptions.loadPercent + "% max=" + runOptions.maxDuration + " think=" + runOptions.thinkTimes);
+    }
+
+    /** The live run window, if open (debug channel). */
+    K6LiveRunDialog liveRunDialog() {
+        return liveDialog != null && liveDialog.isDisplayable() ? liveDialog : null;
+    }
+
+    private static String esc(String s) {
+        return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
     String selectedScenario() {

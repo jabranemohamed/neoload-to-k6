@@ -222,6 +222,9 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
             return log.lineSequence().firstOrNull { it.contains("SyntaxError") || it.contains("ReferenceError") || it.contains("TypeError") }?.take(400)
         }
 
+        /** Think times of an exported script are not played (see [withoutThinkTimes]). */
+        internal fun withoutThinkTimesIn(script: Path) = K6Validator().withoutThinkTimes(script)
+
         private val mapper = com.fasterxml.jackson.databind.ObjectMapper().apply {
             // decoded Go escapes may leave raw characters in the JSON strings
             configure(com.fasterxml.jackson.core.JsonParser.Feature.ALLOW_UNQUOTED_CONTROL_CHARS, true)
