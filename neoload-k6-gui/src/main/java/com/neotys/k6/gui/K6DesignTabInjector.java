@@ -465,6 +465,7 @@ final class K6DesignTabInjector {
     //   tab | tab-kafka | tab-sql   select a K6 tab     tab-userpaths     back to User Paths
     //   select A|B|C      select a node of NeoLoad's User Path tree by labels (e.g. MyPath|Actions|Tx|/login)
     //   k6select A|B      select a node of the displayed K6 panel's own tree (e.g. Configuration Kafka|Identifiants SASL)
+    //   k6validate        click « Valider k6 »    k6check   click « Vérifier la conversion » of the displayed K6 panel
     //   view-design | view-runtime | view-results   click NeoLoad's main navigation buttons
     //   tab-runtime       select the K6 tab of the Runtime view      rtselect Pop|Charge   select in its tree
     //   capture           write ~/.neotys/neoload-k6-capture.png
@@ -503,6 +504,9 @@ final class K6DesignTabInjector {
                     tabs.setSelectedIndex(0);
                 } else if (c.startsWith("select ")) {
                     selectInNativeTree(c.substring(7).split("\\|"));
+                } else if (c.equals("k6check")) {
+                    K6LivePanel showing = showingPanel();
+                    if (showing != null) showing.openCheck();
                 } else if (c.equals("k6validate")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.openValidation();

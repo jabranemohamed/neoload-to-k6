@@ -210,7 +210,8 @@ class K6Generator {
     }
 
     /** Source-map kind, display name (as NeoLoad shows it in its tree) and detail of a step. */
-    private fun describeStep(step: Step): Triple<String, String, String?> = when (step) {
+    /** Source-map kind, name and detail of a step (also used by the conversion check). */
+    fun describeStep(step: Step): Triple<String, String, String?> = when (step) {
         is RequestStep -> Triple("request", step.request.name ?: step.request.url, "${step.request.method} ${step.request.url}")
         is TransactionStep -> Triple("transaction", step.transaction.name, null)
         is DelayStep -> Triple("delay", step.name ?: "Delay", step.duration)

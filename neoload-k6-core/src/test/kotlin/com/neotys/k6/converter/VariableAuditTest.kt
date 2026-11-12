@@ -117,4 +117,51 @@ class VariableAuditTest {
         assertThat(report.toSummaryString()).contains("--- Errors: variables not extracted / not resolved ---")
         assertThat(report.toSummaryString()).contains("UserPath[Audit] > request[/orphan]: Variable ${'$'}{var_redirect_state} non résolue")
     }
+
+    @Test
+    fun `conversion check lists every NeoLoad variable with its k6 equivalent and status`() {
+        val converter = LiveConverter()
+        val loaded = converter.load(writeProject())
+        val live = converter.convert(loaded, "Audit")
+        val rows = VariableCheck.check(loaded, live)
+        val byName = rows.associateBy { it.neoloadName }
+        val lines = live.content.split("\n")
+
+        assertThat(rows.map { it.neoloadName }).containsExactly(
+            "pce", "Var_StateToken", "Okta_Token", "Pair", "id_pce_clean", "Var_StateToken_Decode",
+            "var_redirect_state", "var_redirect_code")
+
+        val pce = byName.getValue("pce")
+        assertThat(pce.kind).isEqualTo("Variable fichier")
+        assertThat(pce.k6Name).isEqualTo("get_pce()")
+        assertThat(pce.neoloadExpression).contains("variables/pce.csv").contains("id_pce, zone").contains("\${pce.id_pce}")
+        assertThat(pce.k6Expression).contains("const data_pce = new SharedArray").contains("function get_pce()")
+        assertThat(pce.problems).isEmpty()
+
+        val okta = byName.getValue("Okta_Token")
+        assertThat(okta.kind).isEqualTo("Extracteur regexp")
+        assertThat(okta.location).isEqualTo("Actions › /token")
+        assertThat(okta.neoloadExpression).contains("stateToken = '(.*?)';").contains("Décodeur").contains("function decode")
+        assertThat(okta.k6Name).isEqualTo("ctx.oktaToken")
+        assertThat(okta.k6Expression).contains("ctx.oktaToken = ").contains("return decode;")
+        assertThat(okta.k6Expression).isEqualTo(lines.subList(okta.k6Line!! - 1, okta.k6EndLine!!).joinToString("\n") { it.trim() })
+        assertThat(lines[okta.k6Line!! - 1]).contains("oktaToken_res1Match")
+        assertThat(lines[okta.k6EndLine!! - 1]).contains("})()(ctx.oktaToken);")
+        assertThat(pce.k6EndLine!!).isGreaterThan(pce.k6Line!!)
+        assertThat(lines[pce.k6EndLine!! - 1]).contains("function get_pce()")
+        assertThat(okta.ok).isTrue()
+
+        val js = byName.getValue("id_pce_clean")
+        assertThat(js.kind).isEqualTo("Script JavaScript (setValue)")
+        assertThat(js.neoloadExpression).contains("context.variableManager.setValue(\"id_pce_clean\", jsonObj.string);")
+        assertThat(js.k6Expression).isEqualTo("ctx.idPceClean = jsonObj.string;")
+        assertThat(js.ok).isTrue()
+
+        val orphan = byName.getValue("var_redirect_state")
+        assertThat(orphan.kind).isEqualTo("Référence non définie")
+        assertThat(orphan.location).isEqualTo("/orphan")
+        assertThat(orphan.k6Name).isEqualTo("__ENV.VAR_REDIRECT_STATE || 'var_redirect_state'")
+        assertThat(orphan.ok).isFalse()
+        assertThat(orphan.problems.single()).contains("non résolue")
+    }
 }

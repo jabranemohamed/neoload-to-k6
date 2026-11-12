@@ -42,6 +42,8 @@ data class JavaScriptStep(
     val name: String? = null,
     val script: String,
     val definedVariables: List<String> = emptyList(),
+    /** Script as written in NeoLoad, before conversion (null when unknown). */
+    val originalScript: String? = null,
 ) : Step
 
 /**

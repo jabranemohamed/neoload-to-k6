@@ -80,6 +80,7 @@ Le journal du plugin est dans `~/.neotys/neoload-k6-plugin.log`.
 
 - Le projet est lu sur disque : enregistrer dans NeoLoad (⌘S) rafraîchit l'aperçu ; **Actualiser** force la relecture.
 - **Exporter…** ouvre le dialogue d'export classique, **Copier** et **Enregistrer…** sortent le script affiché.
+- **Vérifier la conversion** liste chaque variable du parcours (variables du projet, extracteurs, `setValue` JS, résultats SQL, références non définies) : variable NeoLoad, variable k6, état ✔ vert ou ✖ rouge. L'infobulle donne l'expression NeoLoad, le code k6 généré ou le problème ; double-clic pour surligner le code.
 - **Valider k6** joue le script une fois (1 VU, 1 itération, sans think times) comme le « Check User Path » de NeoLoad : `k6 inspect` puis `k6 run`, statut de chaque requête comparé au statut enregistré par NeoLoad, checks et journal k6 ; double-clic sur une requête pour retrouver sa transaction.
 - L'arbre de gauche reprend Init / Actions / End, transactions, pages, requêtes, délais, boucles, conditions, scripts JS, actions Kafka et SQL, avec les numéros de lignes k6 ; cliquer dans le code sélectionne l'élément correspondant.
 - La zone « Avertissements de conversion » ne montre que ce qui concerne le parcours affiché.

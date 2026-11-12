@@ -1010,7 +1010,7 @@ class NeoLoadXmlParser {
         val defined = Regex("""context\.variableManager\.setValue\(\s*"([^"]+)"""").findAll(script)
             .map { it.groupValues[1] }.distinct().toList()
 
-        return JavaScriptStep(name = name.ifEmpty { null }, script = convertedScript, definedVariables = defined)
+        return JavaScriptStep(name = name.ifEmpty { null }, script = convertedScript, definedVariables = defined, originalScript = script)
     }
 
     /**

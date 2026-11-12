@@ -174,6 +174,28 @@ Le binaire k6 (auto-détecté, ou choisi pour un k6 xk6-kafka/xk6-sql), les vari
 times sont mémorisés (`Preferences`). Le code d'erreur k6 `1000 + statut` des réponses 4xx/5xx n'est pas compté
 comme une erreur réseau. Vérifié sur le projet SMK (OAuth Okta + SSO, 124 requêtes) : 124/124 conformes.
 
+#### Bouton « Vérifier la conversion » (variables NeoLoad → k6)
+
+Le bouton **Vérifier la conversion** ouvre `K6ConversionCheckDialog` (non modal, rafraîchi quand on change
+de parcours) ; le moteur est `converter/VariableCheck.kt` (core). Une ligne par variable définie ou utilisée
+par le parcours, dans cet ordre : variables du projet référencées (constante, fichier, liste, compteur,
+aléatoire, JavaScript, date), extracteurs des requêtes, variables posées par les scripts JS (`setValue`),
+résultats SQL, puis références que rien ne définit. Trois colonnes :
+
+| Colonne | Contenu | Infobulle |
+|---|---|---|
+| Variable NeoLoad | nom + type | définition NeoLoad : regexp/JSONPath/XPath, occurrence, gabarit, décodeur, valeur par défaut, requête ; fichier, colonnes, ordre, politique ; script… et l'élément où elle est définie |
+| Variable k6 | `ctx.x`, `get_x()`, `CONST`, `counter_x()`, `js_x()`, `__ENV.X \|\| 'x'` | code k6 généré (bloc d'extraction, déclaration SharedArray…) et sa ligne |
+| État | ✔ vert / ✖ rouge | liste des problèmes |
+
+Est ✖ toute variable dont le code k6 est introuvable dans l'élément attendu, qui porte une erreur de conversion,
+une référence non résolue (avec l'action WebSocket non convertie qui la définit, le cas échéant), une colonne
+utilisée mais non déclarée (`${Fichier.Colonne}` → `undefined` en k6), un fichier CSV introuvable, un extracteur
+XPath ou sans expression, un script JS qui garde des API NeoLoad (`context`, `logger`, Java). Un panneau
+« Détail » reprend tout pour la ligne sélectionnée ; double-clic → sélection de l'élément et surlignage du
+code k6 dans l'onglet ; « Copier le rapport » copie le tableau en texte. Sur SMK, la vérification a révélé
+`${Contact_List_ID.ID}` (35 usages) alors que la variable ne déclare que `List_Name`.
+
 #### Remarques en rouge : variables non extraites / non résolues
 
 Le générateur audite les variables de chaque parcours. Une référence `${x}` qu'aucune variable du projet,
@@ -243,6 +265,7 @@ tab-userpaths                         # revient sur User Paths
 select Parcours|Actions|Tx|/api/x     # sélectionne un nœud de l'arbre NeoLoad (libellés séparés par |)
 k6select Configuration Kafka|TLS      # sélectionne un nœud de l'arbre du panneau K6 affiché
 k6validate                            # clique « Valider k6 » dans le panneau K6 affiché
+k6check                               # clique « Vérifier la conversion » dans le panneau K6 affiché
 view-design | view-runtime            # clique Design / Runtime dans la navigation principale
 tab-runtime                           # sélectionne l'onglet K6 de la vue Runtime
 rtscenario Scenario_Charge            # sélectionne un scénario dans la liste NeoLoad de la vue Runtime
@@ -515,6 +538,8 @@ neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 ├── K6RuntimeTabInjector.java   # Onglet K6 dans le JTabbedPane Runtime + sync liste scénarios / table populations
 ├── K6ScenarioPanel.java        # Panneau Runtime : combo scénario, arbre populations/politiques, fichier de scénario k6
 ├── K6LivePanel.java            # Panneau : combo parcours, arbre NeoLoad, code K6, avertissements
+├── K6ValidationDialog.java     # « Valider k6 » : export + k6 inspect + 1 itération, statuts comparés à l'enregistrement
+├── K6ConversionCheckDialog.java # « Vérifier la conversion » : variable NeoLoad / variable k6 / état
 └── JsCodeView.java             # Vue code JS (coloration, numéros de ligne, surlignage de plage)
 
 neoload-results-analyzer/src/main/java/com/neotys/k6/analyzer/
@@ -533,7 +558,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 49 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
+# 50 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles
 ```
 

@@ -1,6 +1,7 @@
 package com.neotys.k6.gui;
 
 import com.neotys.k6.converter.LiveConverter;
+import com.neotys.k6.converter.VariableCheck;
 import com.neotys.k6.generator.ConversionIssue;
 import com.neotys.k6.generator.IssueLevel;
 import com.neotys.k6.generator.SourceNode;
@@ -95,6 +96,8 @@ class K6LivePanel extends JPanel {
     private final JButton saveButton = new JButton("Enregistrer…");
     private final JButton validateButton = new JButton("Valider k6");
     private K6ValidationDialog validationDialog;
+    private final JButton checkButton = new JButton("Vérifier la conversion");
+    private K6ConversionCheckDialog checkDialog;
     private final DefaultMutableTreeNode rootNode = new DefaultMutableTreeNode("root");
     private final DefaultTreeModel treeModel = new DefaultTreeModel(rootNode);
     private final JTree tree = new JTree(treeModel);
@@ -153,6 +156,10 @@ class K6LivePanel extends JPanel {
         validateButton.setToolTipText("Valider le script k6 : chargement par k6 inspect puis une itération (1 VU), comme le « Check User Path » de NeoLoad");
         validateButton.addActionListener(e -> openValidation());
         left.add(validateButton);
+        checkButton.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(30, 110, 200)));
+        checkButton.setToolTipText("Vérifier la conversion des variables : variable NeoLoad, variable k6 et état (✔ convertie / ✖ à revoir)");
+        checkButton.addActionListener(e -> openCheck());
+        left.add(checkButton);
         toolbar.add(left, BorderLayout.WEST);
 
         JPanel statusRow = new JPanel(new BorderLayout(8, 0));
@@ -381,6 +388,7 @@ class K6LivePanel extends JPanel {
                             + (errors == 0 ? "" : ", " + errors + " ERREUR(S) : variable(s) non extraite(s) ou non résolue(s) — voir les éléments en rouge")
                             + "  ·  Cliquez un élément pour surligner son code K6 ; enregistrez le projet (⌘S) pour actualiser.", errors > 0);
                     updateBuildCommand(script);
+                    refreshCheck(lp, script);
                     applyPendingSelection();
                     if (pendingSelection.isEmpty() && flavor.protocol != null) selectFirstOfFlavor(script);
                 });
@@ -619,6 +627,36 @@ class K6LivePanel extends JPanel {
         copyButton.setEnabled(enabled);
         saveButton.setEnabled(enabled);
         validateButton.setEnabled(enabled);
+        checkButton.setEnabled(enabled);
+    }
+
+    /** Opens (or brings back) the "Vérifier la conversion" window for the displayed User Path. */
+    void openCheck() {
+        LiveConverter.LoadedProject lp = loaded;
+        LiveConverter.LiveScript script = current;
+        if (lp == null || script == null) return;
+        if (checkDialog == null || !checkDialog.isDisplayable()) {
+            checkDialog = new K6ConversionCheckDialog(SwingUtilities.getWindowAncestor(this), this::showCodeLines);
+        }
+        checkDialog.setVisible(true);
+        refreshCheck(lp, script);
+        checkDialog.toFront();
+    }
+
+    /** Refills the open "Vérifier la conversion" window (after a conversion of another User Path). */
+    private void refreshCheck(LiveConverter.LoadedProject lp, LiveConverter.LiveScript script) {
+        if (checkDialog == null || !checkDialog.isVisible()) return;
+        try {
+            checkDialog.setRows(script.getUserPathName(), VariableCheck.INSTANCE.check(lp, script));
+        } catch (Throwable ex) {
+            NeoLoadK6Agent.log("K6 tab: conversion check failed: " + ex + stackSummary(ex));
+        }
+    }
+
+    /** Selects the NeoLoad element containing [start] and highlights lines [start, end] of the k6 code. */
+    void showCodeLines(int start, int end) {
+        selectNodeAtLine(start);
+        code.highlightLines(start, end);
     }
 
     /** Opens (or brings back) the k6 validation window for the displayed User Path and starts it. */
