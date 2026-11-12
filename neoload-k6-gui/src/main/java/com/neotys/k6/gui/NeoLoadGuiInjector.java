@@ -975,9 +975,19 @@ public class NeoLoadGuiInjector {
      */
     private static java.util.List<String> readRecentProjects() {
         java.util.List<String> result = new java.util.ArrayList<>();
-        File neoloadDir = new File(System.getProperty("user.home"), ".neotys/neoload");
-        File[] versions = neoloadDir.listFiles(File::isDirectory);
-        if (versions == null) return result;
+        // macOS / Linux: ~/.neotys/neoload/<version>; Windows: %APPDATA%\Neotys\NeoLoad\<version> (or ~/.neotys)
+        java.util.List<File> bases = new java.util.ArrayList<>();
+        bases.add(new File(System.getProperty("user.home"), ".neotys/neoload"));
+        String appData = System.getenv("APPDATA");
+        if (appData != null) { bases.add(new File(appData, "Neotys/NeoLoad")); bases.add(new File(appData, "Neotys/neoload")); }
+        bases.add(new File(System.getProperty("user.home"), "AppData/Roaming/Neotys/NeoLoad"));
+        java.util.List<File> all = new java.util.ArrayList<>();
+        for (File base : bases) {
+            File[] vs = base.listFiles(File::isDirectory);
+            if (vs != null) all.addAll(java.util.Arrays.asList(vs));
+        }
+        if (all.isEmpty()) return result;
+        File[] versions = all.toArray(new File[0]);
         java.util.Arrays.sort(versions, (a, b) -> b.getName().compareTo(a.getName()));
         for (File version : versions) {
             File propsFile = new File(version, "conf/controller_user.properties");
