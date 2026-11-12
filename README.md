@@ -10,6 +10,7 @@ Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyse
 
 - [Aperçu](#aperçu)
 - [Installation](#installation)
+  - [Installation sous Windows](#installation-sous-windows)
 - [Onglets K6 dans NeoLoad](#onglets-k6-dans-neoload)
 - [Export en ligne de commande](#export-en-ligne-de-commande)
 - [Ce qui est converti](#ce-qui-est-converti)
@@ -75,6 +76,37 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
 3. Redémarrer NeoLoad. Les onglets **K6**, **K6 Kafka**, **K6 SQL** apparaissent dans Design après « Monitors & Connectors », un onglet **K6** dans Runtime après « Runtime Users », et le menu **Outils** gagne « Exporter vers K6… » et « Analyser les résultats avec Claude… ».
 
 Le journal du plugin est dans `~/.neotys/neoload-k6-plugin.log`.
+
+### Installation sous Windows
+
+Les JAR compilés (Java 21, identiques pour macOS et Windows) sont dans [`dist/`](dist/) : pas besoin de builder,
+un `git clone` / `git pull` suffit. Guide détaillé : [dist/README-WINDOWS.md](dist/README-WINDOWS.md).
+
+| Fichier | Rôle |
+|---|---|
+| `dist/neoload-k6-gui.jar` | plugin NeoLoad (Java Agent) |
+| `dist/neoload-k6-cli.jar` | conversion en ligne de commande |
+| `dist/neoload-k6-action.jar` | Custom Action (optionnelle) |
+
+1. Fermer NeoLoad, copier `dist\neoload-k6-gui.jar` dans le dossier `extlib` de NeoLoad
+   (ex. `C:\Program Files\NeoLoad 2026.2\extlib\`, droits administrateur).
+2. Ajouter à la fin de `bin\NeoLoadGUI.vmoptions`, sur une ligne seule et sans guillemets :
+   ```
+   -javaagent:C:\Program Files\NeoLoad 2026.2\extlib\neoload-k6-gui.jar
+   ```
+3. Relancer NeoLoad. Journal du plugin : `%USERPROFILE%\.neotys\neoload-k6-plugin.log`.
+4. Installer k6 (`winget install k6 --source winget`) ; s'il n'est pas trouvé, indiquer son chemin dans
+   **Check User Path K6 → Options… → Binaire k6**.
+5. Pour les fonctions Claude (corrélation, analyse des résultats) : Claude Code installé et connecté, proxy ou
+   Bedrock/Vertex dans `%USERPROFILE%\.claude\settings.json` (section `env`, NeoLoad ne voit pas les variables du
+   terminal), et Git for Windows pour `sh` (utilisé par `verify.sh` de la corrélation). Si `claude` n'est pas
+   détecté, définir `CLAUDE_CODE_PATH` (ex. `%APPDATA%\npm\claude.cmd`).
+
+CLI : `java -jar dist\neoload-k6-cli.jar --project "C:\chemin\projet" --output .\k6-export` (Java 21, celui de
+NeoLoad convient : `"C:\Program Files\NeoLoad 2026.2\jre\bin\java.exe"`).
+
+Mise à jour : NeoLoad fermé, `git pull`, recopier `neoload-k6-gui.jar` dans `extlib` (la ligne `-javaagent` ne change
+pas). Le plugin a été développé et testé sur macOS ; sous Windows il n'a pas encore été vérifié en conditions réelles.
 
 ## Onglets K6 dans NeoLoad
 
