@@ -533,6 +533,47 @@ final class K6DesignTabInjector {
                     tabs.setSelectedIndex(0);
                 } else if (c.startsWith("select ")) {
                     selectInNativeTree(c.substring(7).split("\\|"));
+                } else if (c.equals("dumpwin") || c.startsWith("dumpwin ")) {
+                    NeoLoadK6Agent.log("K6 tab: dump written to " + SwingProbe.dumpAll(c.length() > 8 ? c.substring(8).trim() : null));
+                } else if (c.startsWith("nlwatch ")) {
+                    NeoLoadK6Agent.log("K6 tab: nlwatch -> " + SwingProbe.watch(c.substring(8).trim()) + " window(s)");
+                } else if (c.startsWith("nlrow ")) {
+                    String[] a = c.substring(6).trim().split("\\s+");
+                    NeoLoadK6Agent.log("K6 tab: nlrow -> " + SwingProbe.probeRow(a[0], Integer.parseInt(a[1])));
+                } else if (c.startsWith("nlclick ")) {
+                    NeoLoadK6Agent.log("K6 tab: nlclick -> " + SwingProbe.click(c.substring(8).trim()));
+                } else if (c.equals("cmpopen")) {
+                    K6LivePanel showing = showingPanel();
+                    if (showing != null) showing.openCompare();
+                } else if (c.startsWith("cmpset ")) {
+                    K6CompareDialog d = K6CompareDialog.current();
+                    if (d != null) {
+                        int rounds = -1;
+                        Boolean alt = null, connect = null;
+                        for (String kv : c.substring(7).trim().split("\\s+")) {
+                            String[] p = kv.split("=", 2);
+                            if (p.length < 2) continue;
+                            if (p[0].equals("rounds")) rounds = Integer.parseInt(p[1]);
+                            if (p[0].equals("alt")) alt = Boolean.parseBoolean(p[1]);
+                            if (p[0].equals("connect")) connect = Boolean.parseBoolean(p[1]);
+                        }
+                        d.setRun(rounds, alt, connect);
+                    }
+                } else if (c.equals("cmprun")) {
+                    K6CompareDialog d = K6CompareDialog.current();
+                    if (d != null) d.startRun();
+                } else if (c.startsWith("cmptab ")) {
+                    K6CompareDialog d = K6CompareDialog.current();
+                    if (d != null) d.selectTab(c.substring(7).trim());
+                } else if (c.startsWith("cmprow ")) {
+                    K6CompareDialog d = K6CompareDialog.current();
+                    if (d != null) d.selectRow(Integer.parseInt(c.substring(7).trim()));
+                } else if (c.equals("cmpclose")) {
+                    K6CompareDialog d = K6CompareDialog.current();
+                    if (d != null) d.dispose();
+                } else if (c.equals("k6menu")) {
+                    K6LivePanel showing = showingPanel();
+                    if (showing != null) showing.showActionsMenu();
                 } else if (c.equals("k6check")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.openCheck();
@@ -663,11 +704,11 @@ final class K6DesignTabInjector {
             frame.paint(g);
             // Dialogs (migration prompts, errors...) are separate windows: composite the visible ones
             for (Window w : Window.getWindows()) {
-                if (w == frame || !w.isShowing() || !(w instanceof Dialog)) continue;
+                if (w == frame || !w.isShowing() || w instanceof Frame) continue; // dialogs and popup menus
                 Graphics2D gw = (Graphics2D) g.create(w.getX() - frame.getX(), w.getY() - frame.getY(), w.getWidth(), w.getHeight());
                 w.paint(gw);
                 gw.dispose();
-                NeoLoadK6Agent.log("K6 tab: capture includes dialog '" + ((Dialog) w).getTitle() + "'");
+                NeoLoadK6Agent.log("K6 tab: capture includes " + (w instanceof Dialog ? "dialog '" + ((Dialog) w).getTitle() + "'" : "window " + w.getClass().getSimpleName()));
             }
             g.dispose();
             File out = new File(System.getProperty("user.home"), ".neotys/neoload-k6-capture.png");

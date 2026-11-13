@@ -157,7 +157,8 @@ Le mapping élément → lignes vient de marqueurs `// @nl:begin:<kind>:<name>` 
 
 #### Bouton « Check User Path K6 » (équivalent du « Check User Path » NeoLoad)
 
-Le bouton **Check User Path K6** des onglets K6 / K6 Kafka / K6 SQL ouvre `K6CheckUserPathDialog` (non modal),
+L'entrée **Check User Path K6** du menu **Actions K6 ▾** (barre des onglets K6 / K6 Kafka / K6 SQL, qui regroupe
+Check User Path K6, Vérifier la conversion et Créer le script k6 avec Claude) ouvre `K6CheckUserPathDialog` (non modal),
 calqué sur le Check User Path de NeoLoad ; le moteur est `validate/K6Validator.kt` (core) :
 
 1. le parcours est exporté dans un dossier temporaire en **mode vérification**
@@ -191,7 +192,7 @@ CDT01 – Navigation 103 requêtes conformes + 21 ignorées (124) ; CDT04 « Lis
 
 #### Bouton « Vérifier la conversion » (variables NeoLoad → k6)
 
-Le bouton **Vérifier la conversion** ouvre `K6ConversionCheckDialog` (non modal, rafraîchi quand on change
+L'entrée **Vérifier la conversion** du menu **Actions K6 ▾** ouvre `K6ConversionCheckDialog` (non modal, rafraîchi quand on change
 de parcours) ; le moteur est `converter/VariableCheck.kt` (core). Une ligne par variable définie ou utilisée
 par le parcours, dans cet ordre : variables du projet référencées (constante, fichier, liste, compteur,
 aléatoire, JavaScript, date), extracteurs des requêtes, variables posées par les scripts JS (`setValue`),
@@ -213,7 +214,7 @@ code k6 dans l'onglet ; « Copier le rapport » copie le tableau en texte. Sur S
 
 #### « Créer le script k6 avec Claude (corrélation) »
 
-Clic droit sur un parcours (arbre User Paths) ou bouton **Claude…** de l'onglet K6 → `K6ClaudeCorrelationDialog`
+Clic droit sur un parcours (arbre User Paths) ou menu **Actions K6 ▾ → Créer le script k6 avec Claude (corrélation)…** de l'onglet K6 → `K6ClaudeCorrelationDialog`
 (réglages, progression en direct, rapport). Moteur : `ai/ClaudeCorrelation.kt` (core), recherche de la commande :
 `ai/ClaudeCodeLocator.kt` (chemin réglable, `CLAUDE_CODE_PATH`, PATH, shell de connexion, emplacements macOS/Windows/npm).
 
@@ -248,6 +249,39 @@ corrélation : 92 / 124 conformes), la fenêtre, la détection de Claude Code et
 run réel s'est arrêté au bout de 1 min 26 : « You're out of usage credits » (quota Claude Code épuisé sur le poste de dev ;
 2,31 $ indiqués). **Le premier vrai run de corrélation reste à faire**, par exemple sur le poste GRDF avec le Claude de
 l'entreprise. Le champ « Modèle » permet de choisir un autre modèle si le modèle par défaut n'a plus de quota.
+
+#### « Compare validation NL vs K6 » (temps de réponse NeoLoad ↔ k6)
+
+Menu **Actions K6 ▾ → Compare validation NL vs K6…** → `K6CompareDialog` (non modal). Le parcours est joué **N tours**
+(1 à 10, 3 par défaut) avec le **Check User Path de NeoLoad** puis avec le **Check User Path K6**, sans think times, et les
+temps sont comparés requête par requête sur la **médiane des tours** ; moteur `validate/NlK6Comparison.kt` (core).
+
+- **Piloter NeoLoad** (`NeoLoadCheckDriver`) : NeoLoad n'a pas d'API pour son Check User Path, le plugin le manipule comme
+  un utilisateur, en cherchant les composants **par nom** (insensible à la langue) : bouton `checkAction` de la barre
+  d'outils → fenêtre `CheckDialog` (un `JFrame`), combo `virtualUserCombo`, premier `JButton` sans nom de `topPanel`
+  (« Start checking »). Pendant la vérification la barre `progressbar` est affichée et le bouton change ; la fin = barre
+  cachée, bouton revenu, nombre de lignes de `checkTable` stable. Les résultats sont les objets
+  `com.neotys.nl.controller.data.result.CheckEntry` derrière le tableau (liste trouvée par réflexion, noms de champs non
+  obfusqués) : `type` (ACTION), `actionUID` (= attribut `uid` de la `http-action`, donc `Request.uid`), `requestDataHeader`
+  (« GET https://… HTTP/2.0 »), `responseCode`, `duration`, `ttfb` (Optional Guava), `error`, `size`.
+- **Appariement** par `uid` (repli : même méthode et même chemin, dans l'ordre) ; une requête répétée (boucle) est sommée
+  dans le tour ; groupes = transaction de premier niveau de Init / Actions / End ; « à regarder » = |écart| ≥ 30 % **et**
+  ≥ 100 ms ; statuts différents (deux statuts < 400 = identiques). Les ressources statiques ignorées par les options du
+  Check User Path K6 sont jouées par NeoLoad mais non comparées.
+- **Mesure** : `http_req_duration` de k6 exclut la connexion ; `nlTrace` transmet désormais `res.timings` (bloqué,
+  connexion, TLS, envoi, attente, réception → `Trace.timings`). Sur SMK, `GET /` : NeoLoad 186 ms, k6 50 ms seul,
+  208 ms avec connexion + TLS : **NeoLoad compte l'établissement de la connexion**, d'où l'option « k6 : inclure
+  connexion/TLS » (recalcul sans rejouer). « Alterner l'ordre » joue k6 d'abord aux tours pairs.
+- Fenêtre : barre (parcours, tours, alterner, connexion/TLS, Lancer, Arrêter, Options… = celles du Check User Path K6),
+  étapes, indicateurs (médiane NeoLoad, médiane k6, écart global, à regarder, statuts différents), onglets **Comparaison**
+  (groupes + requêtes, barres NeoLoad violet / k6 vert, détail par tour, TTFB NeoLoad, décomposition k6 ; double-clic →
+  code k6 dans l'onglet K6 ; « Écarts seulement », CSV), **Graphique** (par transaction), **Statuts** (statuts différents,
+  erreurs, requêtes NeoLoad sans équivalent, ressources ignorées), **Journal**. Préférences préfixées `cmp.`.
+- Vérifié sur SMK, CDT01 – Navigation, 2 tours : 103 requêtes appariées en 1 min 12 s, aucun statut différent, NeoLoad
+  13,3 s / k6 10,5 s (−21 %) sans la connexion, 11,7 s (−12 %) avec. **Chaque tour joue réellement le parcours deux fois**
+  (CDT01 – Navigation va jusqu'à « Envoyer un test » / « Envoyer ») ; après un Check User Path, NeoLoad marque le projet
+  modifié (`SMK*`) : ne pas l'enregistrer. La fenêtre Check User Path de NeoLoad s'est parfois fermée seule une à deux
+  minutes après la fin d'une vérification (rien dans le journal du plugin) : le pilote la rouvre si besoin.
 
 #### Remarques en rouge : variables non extraites / non résolues
 
@@ -366,7 +400,14 @@ k6validate                            # ouvre « Check User Path K6 » dans le p
 cuprun | cuprow 15 | cuptab Réponse   # lance la vérification, sélectionne la ligne 15, choisit un onglet (Détails, Requête, Réponse, Rendu HTML, Variables, Code k6…)
 cupclose | rtclose                    # ferme la fenêtre Check User Path K6 / la fenêtre d'exécution terminée
 aicorr CDT01 - Navigation_IA ; aimodel opus ; airun   # ouvre « Corrélation k6 avec Claude », règle le modèle, lance ; aistop arrête
-k6check                               # clique « Vérifier la conversion » dans le panneau K6 affiché
+k6check                               # ouvre « Vérifier la conversion » dans le panneau K6 affiché
+k6menu                                # ouvre le menu « Actions K6 ▾ » (NeoLoad doit être au premier plan, sinon le menu se referme)
+cmpopen ; cmpset rounds=2 alt=true connect=false ; cmprun   # « Compare validation NL vs K6 » : ouvre, règle, lance
+cmptab Graphique | cmprow 1 | cmpclose                      # onglet, ligne du tableau, fermeture
+dumpwin [filtre]                      # arbre Swing de toutes les fenêtres (+ modèles de tables/arbres) → ~/.neotys/neoload-k6-dump.txt
+nlclick <texte ou infobulle>          # clique un bouton NeoLoad (ex. nlclick Check a User Path, nlclick Start checking)
+nlrow checkTable 4                    # sélectionne une ligne d'une table NeoLoad et écrit ses objets (réflexion) dans le journal
+nlwatch Check                         # journalise (avec la pile) la fermeture d'une fenêtre NeoLoad
 view-design | view-runtime            # clique Design / Runtime dans la navigation principale
 tab-runtime                           # sélectionne l'onglet K6 de la vue Runtime
 rtscenario Scenario_Charge            # sélectionne un scénario dans la liste NeoLoad de la vue Runtime
@@ -378,7 +419,7 @@ rtstop | rttab Transactions           # arrête le run, choisit un onglet de la 
 view-results ; tab-results            # vue Results puis son onglet K6
 rsselect 0 | rsref 1 | rstab Valeurs  # choisit un résultat, le run de référence, un onglet
 rsscope "01_Page login › /login"      # périmètre de l'onglet Graphiques (une transaction)
-capture                               # écrit ~/.neotys/neoload-k6-capture.png (fenêtre + boîtes de dialogue ouvertes)
+capture                               # écrit ~/.neotys/neoload-k6-capture.png (fenêtre + boîtes de dialogue et menus ouverts)
 ```
 
 Exemple de vérification complète :
@@ -653,6 +694,9 @@ neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 ├── K6CheckOptionsDialog.java   # Options : binaire, --env, itérations, think times, ressources statiques ignorées
 ├── K6ClaudeCorrelationDialog.java # « Créer le script k6 avec Claude » : réglages, progression, rapport de corrélation
 ├── K6ConversionCheckDialog.java # « Vérifier la conversion » : variable NeoLoad / variable k6 / état
+├── K6CompareDialog.java        # « Compare validation NL vs K6 » : tours, appariement, écarts, graphique, statuts
+├── NeoLoadCheckDriver.java     # pilote le Check User Path de NeoLoad et lit ses CheckEntry
+├── SwingProbe.java             # inspection des fenêtres NeoLoad (dumpwin, nlclick, nlrow, nlwatch)
 └── JsCodeView.java             # Vue code JS (coloration, numéros de ligne, surlignage de plage)
 
 neoload-results-analyzer/src/main/java/com/neotys/k6/analyzer/
@@ -671,8 +715,9 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 59 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
-# générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles
+# 62 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
+# générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
+# comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS)
 ```
 
 ### Ajouter un nouveau type d'extracteur

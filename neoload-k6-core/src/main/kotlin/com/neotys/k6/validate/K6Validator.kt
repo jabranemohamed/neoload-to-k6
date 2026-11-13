@@ -67,7 +67,11 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
         val vars: List<TraceVar>,
         /** Epoch milliseconds when the request ended. */
         val at: Long,
+        /** k6 timings in ms: blocked, connecting, TLS handshaking, sending, waiting (TTFB), receiving; empty if unknown. */
+        val timings: List<Double> = emptyList(),
     ) {
+        /** [durationMs] plus the connection set-up (blocked + connecting + TLS), as a client-side total. */
+        val totalWithConnectMs: Double get() = durationMs + (timings.getOrNull(0) ?: 0.0) + (timings.getOrNull(1) ?: 0.0) + (timings.getOrNull(2) ?: 0.0)
         val statusOk: Boolean get() = skipped || (error == null && status > 0 &&
             (if (recordedStatus != null) status == recordedStatus || (status < 400 && recordedStatus < 400) else status < 400))
         val varsOk: Boolean get() = vars.all { it.found }
@@ -310,6 +314,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
                         v.get(2)?.takeUnless { it.isNull }?.asText(), v.get(3)?.takeUnless { it.isNull }?.asText())
                 },
                 at = n.path("at").asLong(0),
+                timings = res?.get("tm")?.takeIf { it.isArray }?.map { it.asDouble(0.0) } ?: emptyList(),
             )
         }
 

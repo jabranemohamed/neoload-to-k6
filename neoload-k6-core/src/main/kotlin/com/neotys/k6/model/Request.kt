@@ -24,6 +24,8 @@ data class Request(
     val recordedResponseFile: String? = null,
     /** Recorded response status line and headers (CRLF separated). */
     val recordedResponseHeaders: String? = null,
+    /** NeoLoad element uid (`http-action uid`), the key of NeoLoad's Check User Path results. */
+    val uid: String? = null,
 )
 
 enum class HttpMethod {

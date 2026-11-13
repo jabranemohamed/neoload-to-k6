@@ -94,11 +94,14 @@ class K6LivePanel extends JPanel {
     private final JButton exportButton = new JButton("Exporter…");
     private final JButton copyButton = new JButton("Copier");
     private final JButton saveButton = new JButton("Enregistrer…");
-    private final JButton validateButton = new JButton("Check User Path K6");
+    private final JButton actionsButton = new JButton("Actions K6 ▾");
+    private final JPopupMenu actionsMenu = new JPopupMenu();
+    private final JMenuItem validateButton = new JMenuItem("Check User Path K6");
     private K6CheckUserPathDialog validationDialog;
     /** Lines to highlight once the User Path asked by the Check User Path K6 window is displayed. */
     private int[] pendingLines;
-    private final JButton checkButton = new JButton("Vérifier la conversion");
+    private final JMenuItem checkButton = new JMenuItem("Vérifier la conversion");
+    private final JMenuItem compareItem = new JMenuItem("Compare validation NL vs K6…");
     private K6ConversionCheckDialog checkDialog;
     private final DefaultMutableTreeNode rootNode = new DefaultMutableTreeNode("root");
     private final DefaultTreeModel treeModel = new DefaultTreeModel(rootNode);
@@ -153,20 +156,31 @@ class K6LivePanel extends JPanel {
         saveButton.setToolTipText("Enregistrer le script K6 affiché dans un fichier .js");
         saveButton.addActionListener(e -> saveScript());
         left.add(saveButton);
+        // "Actions K6" menu: Check User Path K6, Vérifier la conversion, Créer le script k6 avec Claude
         validateButton.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(46, 150, 80)));
         validateButton.setFont(validateButton.getFont().deriveFont(Font.BOLD));
         validateButton.setToolTipText("Check User Path K6 : jouer le script k6 du parcours (1 VU) comme le « Check User Path » de NeoLoad, avec la requête envoyée, la réponse et les variables extraites");
         validateButton.addActionListener(e -> openValidation());
-        left.add(validateButton);
+        actionsMenu.add(validateButton);
         checkButton.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(30, 110, 200)));
         checkButton.setToolTipText("Vérifier la conversion des variables : variable NeoLoad, variable k6 et état (✔ convertie / ✖ à revoir)");
         checkButton.addActionListener(e -> openCheck());
-        left.add(checkButton);
-        JButton claudeButton = new JButton("Claude…");
-        claudeButton.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(204, 120, 92)));
-        claudeButton.setToolTipText("Créer le script k6 avec Claude (corrélation) : Claude Code corrèle le script, le rejoue avec k6 et rend un rapport");
-        claudeButton.addActionListener(e -> K6ClaudeCorrelationDialog.open(SwingUtilities.getWindowAncestor(this), selectedUserPath()));
-        left.add(claudeButton);
+        actionsMenu.add(checkButton);
+        JMenuItem claudeItem = new JMenuItem("Créer le script k6 avec Claude (corrélation)…");
+        claudeItem.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(204, 120, 92)));
+        claudeItem.setToolTipText("Claude Code corrèle le script, le rejoue avec k6 et rend un rapport");
+        claudeItem.addActionListener(e -> K6ClaudeCorrelationDialog.open(SwingUtilities.getWindowAncestor(this), selectedUserPath()));
+        actionsMenu.add(claudeItem);
+        actionsMenu.addSeparator();
+        compareItem.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(127, 119, 221)));
+        compareItem.setToolTipText("Joue le parcours avec le Check User Path de NeoLoad puis avec k6 et compare les temps de réponse, requête par requête");
+        compareItem.addActionListener(e -> openCompare());
+        actionsMenu.add(compareItem);
+        actionsButton.setIcon(flavor.icon());
+        actionsButton.setFont(actionsButton.getFont().deriveFont(Font.BOLD));
+        actionsButton.setToolTipText("Check User Path K6, Vérifier la conversion, Créer le script k6 avec Claude");
+        actionsButton.addActionListener(e -> showActionsMenu());
+        left.add(actionsButton);
         toolbar.add(left, BorderLayout.WEST);
 
         JPanel statusRow = new JPanel(new BorderLayout(8, 0));
@@ -636,6 +650,12 @@ class K6LivePanel extends JPanel {
         saveButton.setEnabled(enabled);
         validateButton.setEnabled(enabled);
         checkButton.setEnabled(enabled);
+        compareItem.setEnabled(enabled);
+    }
+
+    /** Shows the "Actions K6" menu under its button (also used by the debug channel: k6menu). */
+    void showActionsMenu() {
+        if (actionsButton.isShowing()) actionsMenu.show(actionsButton, 0, actionsButton.getHeight());
     }
 
     /** Opens (or brings back) the "Vérifier la conversion" window for the displayed User Path. */
@@ -668,13 +688,33 @@ class K6LivePanel extends JPanel {
     }
 
     /** Opens (or brings back) the Check User Path K6 window on the displayed User Path. */
+    /** Opens (or brings back) the "Compare validation NL vs K6" window on the displayed User Path. */
+    void openCompare() {
+        LiveConverter.LoadedProject lp = loaded;
+        if (lp == null || projectDir == null) return;
+        K6CompareDialog open = K6CompareDialog.current();
+        if (open != null) {
+            open.toFront();
+            return;
+        }
+        List<String> paths = new ArrayList<>();
+        for (int i = 0; i < pathCombo.getItemCount(); i++) paths.add(pathCombo.getItemAt(i));
+        new K6CompareDialog(SwingUtilities.getWindowAncestor(this), checkHost(), paths, selectedUserPath()).setVisible(true);
+    }
+
     void openValidation() {
         LiveConverter.LoadedProject lp = loaded;
         if (lp == null || projectDir == null) return;
         List<String> paths = new ArrayList<>();
         for (int i = 0; i < pathCombo.getItemCount(); i++) paths.add(pathCombo.getItemAt(i));
         if (validationDialog != null) validationDialog.dispose();
-        validationDialog = new K6CheckUserPathDialog(SwingUtilities.getWindowAncestor(this), new K6CheckUserPathDialog.Host() {
+        validationDialog = new K6CheckUserPathDialog(SwingUtilities.getWindowAncestor(this), checkHost(), paths, selectedUserPath());
+        validationDialog.setVisible(true);
+    }
+
+    /** What the Check User Path K6 and Compare windows need from this panel. */
+    private K6CheckUserPathDialog.Host checkHost() {
+        return new K6CheckUserPathDialog.Host() {
             @Override public LiveConverter.LoadedProject project() { return loaded; }
 
             @Override public LiveConverter.LiveScript script(String userPath) {
@@ -691,8 +731,7 @@ class K6LivePanel extends JPanel {
                     pathCombo.setSelectedItem(userPath);
                 }
             }
-        }, paths, selectedUserPath());
-        validationDialog.setVisible(true);
+        };
     }
 
     /** The open Check User Path K6 window, if any (debug channel). */

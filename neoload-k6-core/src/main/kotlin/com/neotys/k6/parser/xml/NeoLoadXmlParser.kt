@@ -874,6 +874,7 @@ class NeoLoadXmlParser {
             recordedStatus = el.getAttribute("recordedResponseCode").toIntOrNull(),
             recordedResponseFile = getChildText(el, "responsePageFileDescription")?.trim()?.ifEmpty { null },
             recordedResponseHeaders = getChildText(el, "responseHeaders")?.trim()?.ifEmpty { null },
+            uid = el.getAttribute("uid").ifEmpty { null },
             extractors = extractors,
             assertions = assertions,
         ))
