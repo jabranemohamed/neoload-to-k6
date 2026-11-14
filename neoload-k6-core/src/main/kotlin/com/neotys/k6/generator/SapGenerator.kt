@@ -27,7 +27,7 @@ object SapGenerator {
     const val JS_MODULE = "k6/x/sapgui"
 
     /** xk6 command building a Windows k6 binary with the extension (run from the repository root). */
-    const val BUILD_COMMAND = "xk6 build --with $MODULE=./xk6-sapgui --output k6-sapgui.exe"
+    const val BUILD_COMMAND = "xk6 build v2.3.0 --with $MODULE=./xk6-sapgui --output k6-sapgui.exe"
 
     /** NeoLoad action type (without "Sap") → session method of xk6-sapgui. */
     val METHODS: Map<String, String> = linkedMapOf(

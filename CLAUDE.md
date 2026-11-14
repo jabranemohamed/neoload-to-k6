@@ -6,7 +6,7 @@ Ce projet contient **2 plugins NeoLoad** intégrés dans l'interface graphique v
 
 1. **Export vers K6** — Convertit les Parcours Utilisateur NeoLoad en scripts K6, avec un onglet
    **Design → K6** d'aperçu en direct (arbre NeoLoad ↔ code K6 surligné)
-2. **Analyse des résultats avec IA** — Analyse les résultats de test via Ollama (local) ou Claude API
+2. **Analyse des résultats avec IA** — Analyse les résultats de test avec Claude Code
 
 ---
 
@@ -45,7 +45,7 @@ neoload-to-k6/
 - **k6 v2.3+** pour exécuter les scripts générés
 - **xk6-kafka v2.1.0** si les parcours contiennent des actions Kafka (binaire k6 custom, voir section Kafka)
 - **xk6-sql** + driver (`xk6-sql-driver-postgres`, `-mysql`, `-sqlserver`…) si les parcours contiennent des actions avancées SQL (k6 ≥ 1.x le provisionne automatiquement, voir section SQL)
-- **Ollama** (optionnel, pour l'analyse IA locale gratuite)
+- **Claude Code** (optionnel : corrélation et analyse des résultats)
 
 ---
 
@@ -119,7 +119,7 @@ Vous devez voir :
 ```
 [NeoLoad-K6] Agent premain() called. Starting injection thread...
 [NeoLoad-K6] ✅ Injection successful on attempt X
-[NeoLoad-K6] ✅ K6 tab inserted at index 3 of [User Paths, Populations, Monitors & Connectors, K6]
+[NeoLoad-K6] ✅ K6 tabs inserted at index 3 of [User Paths, Populations, Monitors & Connectors, K6, K6 Kafka, K6 SQL, K6 SAP, Playwright]
 ```
 
 ---
@@ -697,54 +697,18 @@ contient un `TODO` et attend `DB_<CONN>_DSN`.
 
 ## Plugin 2 : Analyse des résultats avec IA
 
-### Ollama (local, gratuit) — Recommandé
+**Outils → « Analyser les résultats avec Claude... »** (et le bouton **Analyse IA** de l'onglet K6 de Results) :
+le seul moteur proposé est **Claude Code** (abonnement de l'utilisateur, aucune clé d'API). Claude Code est cherché
+par `ClaudeCodeLocator.find(null)` (`CLAUDE_CODE_PATH`, PATH, emplacements standard ; pas le chemin saisi dans la
+fenêtre de corrélation) et lancé en `claude --print --output-format text`, le prompt sur l'entrée standard.
 
-#### Installation d'Ollama
+1. Générer les rapports HTML du résultat dans NeoLoad ;
+2. **Outils → « Analyser les résultats avec Claude... »**, choisir le résultat, **Lancer l'analyse** ;
+3. une page s'ouvre sur `http://127.0.0.1:8686` (8687… si le port est pris) : rapport HTML local, puis question libre
+   et bouton **Analyser** (la page charge `marked` depuis `cdn.jsdelivr.net`).
 
-```bash
-# macOS
-/usr/local/bin/brew install ollama
-
-# Démarrer le serveur
-ollama serve
-
-# Télécharger un modèle (au choix)
-ollama pull llama3.2:3b       # Léger, 2 GB, rapide
-ollama pull mistral:7b        # Bon équilibre qualité/taille, 4 GB
-ollama pull llama3.1:8b       # Meilleure qualité, 5 GB
-ollama pull codestral:22b     # Excellent pour l'analyse technique, 12 GB
-```
-
-#### Vérifier qu'Ollama fonctionne
-
-```bash
-# Lister les modèles
-ollama list
-
-# Tester
-curl http://127.0.0.1:11434/api/tags
-```
-
-#### Utilisation dans NeoLoad
-
-1. Lancer `ollama serve` (s'il ne tourne pas déjà)
-2. **Outils → "Analyser les résultats avec Claude..."**
-3. Sélectionner un résultat de test (dropdown)
-4. Moteur IA : **Ollama (local, gratuit)**
-5. Choisir le modèle dans le dropdown (auto-détecté)
-6. Cliquer **"Lancer l'analyse"**
-7. Une page web s'ouvre sur `http://localhost:8686`
-8. Cliquer sur un bouton d'analyse :
-   - 📊 **Analyse de Performance** — goulots, requêtes lentes, recommandations
-   - 🏢 **Rapport Exécutif** — GO/NO-GO, SLA, risques
-   - 🔄 **Comparer les Runs** — régressions, améliorations
-
-### Claude API (payant) — Alternative
-
-Si vous avez des crédits Anthropic :
-1. Moteur IA : **Claude API (payant)**
-2. Entrer votre clé API (commence par `sk-ant-...`)
-3. Ou définir `ANTHROPIC_API_KEY` comme variable d'environnement
+Le code contient encore des chemins Ollama (`http://127.0.0.1:11434`), Claude API (`x-api-key`) et Gemini
+(`ClaudeAnalyzer`, `NeoLoadGuiInjector.launchAnalyzerOllama/Gemini`), mais l'interface ne les appelle plus.
 
 ### Format des résultats NeoLoad
 
@@ -797,7 +761,7 @@ neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 neoload-results-analyzer/src/main/java/com/neotys/k6/analyzer/
 ├── ResultsData.java            # Modèle de données résultats
 ├── NeoLoadResultsParser.java   # Parser HTML Jsoup
-├── ClaudeAnalyzer.java         # Appel LLM (Ollama ou Claude API)
+├── ClaudeAnalyzer.java         # Appel de Claude Code (chemins Ollama / Claude API / Gemini inutilisés)
 ├── LocalWebServer.java         # Serveur HTTP JDK
 └── AnalyzerLauncher.java       # Orchestrateur
 ```
@@ -854,40 +818,45 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
 
 ### Développer sous Windows (poste GRDF)
 
-Le projet a été développé sur macOS ; la section précédente décrit ce poste. Sous Windows, **rien de ce qui suit n'a
-encore été vérifié** : corriger cette section au premier passage. Les JAR prêts à l'emploi sont dans `dist/`
-(voir `dist/README-WINDOWS.md`) ; après une modification, les reconstruire puis les recopier dans `dist/` avant de committer.
+Installation et usage sous Windows : **`docs/INSTALLATION-WINDOWS.md`** (guide complet, chemins et ordres de recherche
+relevés dans le code, avec la liste de ce qui n'a pas encore été vérifié sur un vrai poste Windows). **À corriger au
+premier passage sur le poste GRDF.** `dist/README-WINDOWS.md` n'en est que le démarrage rapide. Après une modification,
+reconstruire les JAR et les recopier dans `dist/` avant de committer.
 
-- **Outils** : un **JDK 21** (pas le JRE fourni avec NeoLoad, qui ne compile pas), Git for Windows (Git Bash fournit `sh`,
-  utilisé par `verify.sh` de la corrélation et par Claude Code), k6 (`winget install k6 --source winget`). Accès réseau
-  requis pour Gradle (proxy d'entreprise : `systemProp.https.proxyHost` / `proxyPort` dans `%USERPROFILE%\.gradle\gradle.properties`).
-- **Fins de ligne** : `.gitattributes` force LF pour les sources (tests Kotlin à chaînes multilignes, `gradlew`) ;
-  `gradlew.bat` reste en CRLF.
-- **Build** (PowerShell) :
+- **Outils** : JDK 21 complet (le Java de NeoLoad ne compile pas), Git for Windows (Git Bash : requis par l'outil Bash
+  de Claude Code, qui lance `sh verify.sh`), k6 (`winget install k6 --source winget`), Node.js LTS pour Playwright.
+- **Gradle** : `gradle.properties` ne fixe plus `org.gradle.java.home` (il pointait vers le JDK macOS et cassait le build
+  Windows). Sous Windows, le mettre dans `%USERPROFILE%\.gradle\gradle.properties` avec des `/`
+  (`org.gradle.java.home=C:/Program Files/Eclipse Adoptium/jdk-21…`), ou passer
+  `"-Dorg.gradle.java.home=C:\…"` **entre guillemets** (PowerShell coupe l'argument au premier point). Proxy :
+  `systemProp.http(s).proxyHost/Port` dans le même fichier (Gradle ignore `HTTPS_PROXY`).
+- **Build** (PowerShell, racine du dépôt) :
   ```powershell
-  $env:JAVA_HOME = "C:\Program Files\Eclipse Adoptium\jdk-21.x.x-hotspot"   # adapter
   .\gradlew.bat :neoload-k6-core:test :neoload-k6-cli:shadowJar :neoload-k6-gui:shadowJar :neoload-k6-action:shadowJar
   Copy-Item neoload-k6-gui\build\libs\neoload-k6-gui-1.0.0.jar dist\neoload-k6-gui.jar   # idem cli (-all) et action (-all)
   ```
-  `ClaudeCorrelationTest` (faux `claude` en script shell) est sauté sous Windows ; les tests qui lancent k6 sont sautés
-  si k6 est introuvable.
-- **Cycle GUI** (NeoLoad installé par ex. dans `C:\Program Files\NeoLoad 2026.2\`, ligne `-javaagent:<chemin absolu
-  du JAR>` à la fin de `bin\NeoLoadGUI.vmoptions`) : fermer NeoLoad (`taskkill /IM NeoLoadGUI.exe`, sans `/F` : demande
-  de fermeture, NeoLoad peut proposer d'enregistrer), attendre que `tasklist /FI "IMAGENAME eq NeoLoadGUI.exe"` ne
-  le liste plus, copier le JAR dans `extlib\` (droits administrateur sous `Program Files` : donner une fois le droit
-  d'écriture sur `extlib` évite l'élévation à chaque cycle), relancer
-  `& "C:\Program Files\NeoLoad 2026.2\bin\NeoLoadGUI.exe" -project "C:\chemin\projet.nlp"` (option `-project`
-  à confirmer). Le JAR est verrouillé tant que NeoLoad tourne.
-- **Fichiers du plugin** : `%USERPROFILE%\.neotys\` (journal `neoload-k6-plugin.log`, canal de debug
-  `neoload-k6-cmd.request`, `neoload-k6-capture.png`, résultats `k6-results\`). Projets récents lus dans
-  `%USERPROFILE%\.neotys\neoload\<version>\conf\controller_user.properties` ou `%APPDATA%\Neotys\NeoLoad\<version>\…`.
-- **Canal de debug** depuis PowerShell : `Set-Content "$env:USERPROFILE\.neotys\neoload-k6-cmd.request" "tab"` ;
-  le plugin décode l'UTF-16 (`>` de PowerShell 5) et l'UTF-8 avec BOM. `capture` peint la fenêtre Swing elle-même
-  (pas de capture d'écran) : fonctionne aussi fenêtre masquée.
-- **Claude Code** : `ClaudeCodeLocator` cherche `CLAUDE_CODE_PATH`, le PATH, `%USERPROFILE%\.local\bin\claude.exe`,
-  `%APPDATA%\npm\claude.cmd`, `%LOCALAPPDATA%\…` ; un `.cmd` est lancé via `cmd /c`. NeoLoad ne voit pas les variables
-  du terminal : proxy / Bedrock / Vertex dans `%USERPROFILE%\.claude\settings.json` (section `env`).
-- **Premier vrai run de corrélation** à faire sur ce poste (le quota Claude Code du poste macOS était épuisé).
+  Tests : `ClaudeCorrelationTest` sauté sous Windows ; tests k6 sautés sans k6 ; `PlaywrightGeneratorTest` installe
+  vraiment Playwright + Chromium si npm est trouvé (proxy npm nécessaire) ; `SapGeneratorTest` passe
+  `SAPGUI_MODE=simulate` (sinon, sous Windows, l'extension piloterait le vrai SAP GUI).
+- **Fins de ligne** : `.gitattributes` force LF pour les sources ; `gradlew.bat` reste en CRLF ; `*.exe` binaire.
+- **Cycle GUI** (NeoLoad dans `C:\Program Files\NeoLoad 2026.2\`, ligne `-javaagent:<chemin absolu du JAR>` à la fin
+  de `bin\NeoLoadGUI.vmoptions`) : fermer NeoLoad (`taskkill /IM NeoLoadGUI.exe` sans `/F`, nom du processus à
+  confirmer), attendre qu'il ne soit plus dans `tasklist`, copier le JAR dans `extlib\` (droits administrateur ; le JAR
+  est verrouillé tant que NeoLoad tourne), relancer (option `-project` à confirmer).
+- **Fichiers du plugin** : `%USERPROFILE%\.neotys\` (créé par le plugin s'il manque : journal en UTF-8, à lire avec
+  `Get-Content -Encoding UTF8`), préférences dans le registre `HKCU\Software\JavaSoft\Prefs\com\neotys\k6\gui`.
+- **Canal de debug** depuis PowerShell : `Set-Content -Encoding utf8 "$env:USERPROFILE\.neotys\neoload-k6-cmd.request" "tab"`
+  (sans `-Encoding utf8`, PowerShell 5.1 écrit en ANSI et les commandes accentuées sont abîmées ; `>` écrit en UTF-16,
+  aussi décodé).
+- **Variables d'environnement** : NeoLoad (et donc k6, npm, Claude Code qu'il lance) ne voit que les variables Windows
+  persistantes présentes à son lancement ; les `--env` des options ne vont que dans `__ENV` du script (pas de proxy k6
+  par ce champ, valeurs sans espace).
+- **SAP GUI** : `dist/k6-sapgui-x86.exe` (32 bits, compilé sans xk6 qui refuse `windows/386`, voir
+  `xk6-sapgui/README.md`) pour un SAP GUI 32 bits, `dist/k6-sapgui.exe` pour un SAP GUI 64 bits : `SapROTWr` est un
+  composant COM chargé dans le processus. Les deux noms sont cherchés par `findSapK6` et en dernier recours par
+  `findK6`.
+- **Premiers essais à faire sur ce poste** : rejeu SAP réel (1 VU, SAP de recette), corrélation Claude Code, Playwright,
+  analyse des résultats.
 
 ### Projets de référence (locaux, jamais committés : ils contiennent des secrets)
 
@@ -1004,6 +973,7 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **NeoLoad JS runtime** | Le JS NeoLoad utilise `context.variableManager` — converti automatiquement mais revue manuelle recommandée |
 | **Variables fichier (changePolicy)** | Le `changePolicy` NeoLoad n'a pas d'équivalent exact en K6 |
 | **Protocoles non-HTTP** | Citrix et autres actions personnalisées → signalés comme non convertibles (SAP GUI : voir ligne SAP) |
+| **Custom Action** (`neoload-k6-action`) | Compilée contre une API minimale du projet (`neoload-k6-action/stubs`), incompatible avec la vraie API des actions personnalisées de NeoLoad 2026.2 (`api/Custom Action API/Java/neotys-custom-action-api-2.17.0.jar` : versions min/max en `Optional`, pas de `Context.getProjectPath()`) : ne pas l'installer en l'état |
 | **SAP GUI** | Converti en `k6/x/sapgui` (extension `xk6-sapgui/`, binaire `dist/k6-sapgui.exe`) : Windows uniquement, SAP GUI installé avec le scripting autorisé côté serveur et client ; une application graphique par machine → quelques dizaines de VU par poste. Vérifié en simulation seulement (RAPSODIE) : premier rejeu réel à faire sur le poste GRDF. Check User Path K6 : actions SAP tracées (`nlSapTrace`), binaire `k6-sapgui` choisi automatiquement |
 | **Kafka** | Converti en code xk6-kafka v2.1.0 — nécessite un binaire k6 buildé avec `CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0` (le k6 standard ne connaît pas `k6/x/kafka`, et le provisioning automatique ne couvre pas cette extension communautaire). Truststore JKS à exporter en PEM. Seule l'action d'envoi (`KafkaSendAction`) est convertie |
 | **SQL** | `autoCommit=false` / `batchSize` NeoLoad sans équivalent (xk6-sql est en auto-commit) ; plusieurs ordres dans un même `sqlStatement` peuvent être refusés par certains drivers ; Oracle et DB2 sans driver xk6-sql officiel |
@@ -1013,4 +983,4 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **End (par VU)** | k6 n'a pas de fin de VU : le conteneur End est joué une fois dans `teardown()`, sans la session des VU |
 | **WebSocket** | Canaux et messages convertis en `k6/websockets`. Les scripts étant synchrones, k6 traite les événements WebSocket après la partie synchrone de l'itération : les messages partent à l'ouverture du canal, en fin d'itération, pas au moment exact de NeoLoad ; les messages reçus sont comptés (`ws_msgs_received`) mais les extracteurs sur messages poussés et les actions `push-message` ne sont pas convertis. Playwright : la page ouvre son WebSocket elle-même (mode navigateur), non rejoué en mode API. Vérifié sur SMK CDT01 – Connexion : 2 canaux, 3 messages (`ws_sessions`, `ws_msgs_sent`) |
 | **Onglet K6** | Lit le projet sur disque : les modifications non enregistrées dans NeoLoad ne sont pas visibles tant que le projet n'est pas sauvegardé (⌘S) |
-| **Ollama** | Doit être lancé avant (`ollama serve`), modèle 3b limité en qualité d'analyse |
+| **Analyse des résultats** | Claude Code seulement ; pas de délai max ni de bouton Arrêter ; la page a besoin de `cdn.jsdelivr.net` |

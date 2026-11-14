@@ -399,7 +399,7 @@ class K6CheckUserPathDialog extends JDialog {
         String k6 = options.k6Binary.isEmpty() ? K6Validator.Companion.findK6(null) : options.k6Binary;
         if (k6 == null) {
             verdict.setForeground(KO);
-            verdict.setText("✖ Binaire k6 introuvable : installez k6 (brew install k6) ou indiquez son chemin dans les options.");
+            verdict.setText("✖ Binaire k6 introuvable : installez k6 (" + K6LivePanel.K6_INSTALL + ") ou indiquez son chemin dans les options.");
             return;
         }
         running = true;

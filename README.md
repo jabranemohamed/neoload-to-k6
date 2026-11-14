@@ -2,7 +2,7 @@
 
 Convertit un projet **NeoLoad** (parcours utilisateur, scénarios, actions Kafka, SQL et SAP GUI) en scripts **k6**, et le montre **en direct dans l'interface NeoLoad** : des onglets « K6 » s'ajoutent aux vues Design et Runtime, l'arbre NeoLoad et le code k6 se répondent par surlignage, et chaque variable qui ne serait pas extraite est signalée en rouge.
 
-Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyseur de résultats NeoLoad par LLM** (Ollama en local ou Claude API).
+Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyseur de résultats NeoLoad** par Claude Code.
 
 > Vérifié avec NeoLoad 2025.3 / 2026.2, k6 2.3, xk6-kafka 2.1.0 et xk6-sql, sur un projet réel de 51 parcours et 1 900 requêtes.
 
@@ -10,7 +10,7 @@ Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyse
 
 - [Aperçu](#aperçu)
 - [Installation](#installation)
-  - [Installation sous Windows](#installation-sous-windows)
+  - [Installation sous Windows](#installation-sous-windows) — guide complet : [docs/INSTALLATION-WINDOWS.md](docs/INSTALLATION-WINDOWS.md)
 - [Onglets K6 dans NeoLoad](#onglets-k6-dans-neoload)
 - [Onglet Playwright](#onglet-playwright)
 - [Export en ligne de commande](#export-en-ligne-de-commande)
@@ -51,7 +51,7 @@ Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyse
 | NeoLoad 2025.3 ou 2026.x | hôte des onglets K6 |
 | k6 ≥ 2.3 | exécution des scripts générés |
 | Go + xk6 | uniquement pour Kafka (`xk6-kafka`) ; k6 télécharge xk6-sql tout seul |
-| Ollama (optionnel) | analyse des résultats en local |
+| Claude Code (optionnel) | corrélation et analyse des résultats |
 
 ### Build
 
@@ -81,34 +81,31 @@ Le journal du plugin est dans `~/.neotys/neoload-k6-plugin.log`.
 
 ### Installation sous Windows
 
-Les JAR compilés (Java 21, identiques pour macOS et Windows) sont dans [`dist/`](dist/) : pas besoin de builder,
-un `git clone` / `git pull` suffit. Guide détaillé : [dist/README-WINDOWS.md](dist/README-WINDOWS.md).
+Guide complet : **[docs/INSTALLATION-WINDOWS.md](docs/INSTALLATION-WINDOWS.md)** (prérequis, plugin, variables
+d'environnement, k6, SAP GUI, Kafka / SQL, Playwright, Claude Code, CLI, compilation, mise à jour, désinstallation,
+dépannage). Les fichiers prêts à l'emploi sont dans [`dist/`](dist/) : un `git clone` / `git pull` suffit, pas besoin
+de compiler.
 
 | Fichier | Rôle |
 |---|---|
 | `dist/neoload-k6-gui.jar` | plugin NeoLoad (Java Agent) |
 | `dist/neoload-k6-cli.jar` | conversion en ligne de commande |
-| `dist/neoload-k6-action.jar` | Custom Action (optionnelle) |
+| `dist/neoload-k6-action.jar` | Custom Action : ne pas installer en l'état (incompatible avec l'API NeoLoad réelle) |
+| `dist/k6-sapgui.exe`, `dist/k6-sapgui-x86.exe` | k6 + extension SAP GUI, 64 et 32 bits (selon le SAP GUI installé) |
 
-1. Fermer NeoLoad, copier `dist\neoload-k6-gui.jar` dans le dossier `extlib` de NeoLoad
-   (ex. `C:\Program Files\NeoLoad 2026.2\extlib\`, droits administrateur).
+En bref (PowerShell administrateur pour les deux premières étapes) :
+
+1. Fermer NeoLoad, copier `dist\neoload-k6-gui.jar` dans `C:\Program Files\NeoLoad 2026.2\extlib\`.
 2. Ajouter à la fin de `bin\NeoLoadGUI.vmoptions`, sur une ligne seule et sans guillemets :
    ```
    -javaagent:C:\Program Files\NeoLoad 2026.2\extlib\neoload-k6-gui.jar
    ```
-3. Relancer NeoLoad. Journal du plugin : `%USERPROFILE%\.neotys\neoload-k6-plugin.log`.
-4. Installer k6 (`winget install k6 --source winget`) ; s'il n'est pas trouvé, indiquer son chemin dans
-   **Check User Path K6 → Options… → Binaire k6**.
-5. Pour les fonctions Claude (corrélation, analyse des résultats) : Claude Code installé et connecté, proxy ou
-   Bedrock/Vertex dans `%USERPROFILE%\.claude\settings.json` (section `env`, NeoLoad ne voit pas les variables du
-   terminal), et Git for Windows pour `sh` (utilisé par `verify.sh` de la corrélation). Si `claude` n'est pas
-   détecté, définir `CLAUDE_CODE_PATH` (ex. `%APPDATA%\npm\claude.cmd`).
+3. Relancer NeoLoad ; journal : `Get-Content "$env:USERPROFILE\.neotys\neoload-k6-plugin.log" -Encoding UTF8 -Tail 40`.
+4. k6 : `winget install k6 --source winget`, puis relancer NeoLoad.
 
-CLI : `java -jar dist\neoload-k6-cli.jar --project "C:\chemin\projet" --output .\k6-export` (Java 21, celui de
-NeoLoad convient : `"C:\Program Files\NeoLoad 2026.2\jre\bin\java.exe"`).
-
-Mise à jour : NeoLoad fermé, `git pull`, recopier `neoload-k6-gui.jar` dans `extlib` (la ligne `-javaagent` ne change
-pas). Le plugin a été développé et testé sur macOS ; sous Windows il n'a pas encore été vérifié en conditions réelles.
+Le plugin et les programmes qu'il lance ne voient que les variables d'environnement **Windows persistantes** (pas
+celles d'une console) : proxy (`HTTPS_PROXY`), `K6_BINARY`, `CLAUDE_CODE_PATH`… Le plugin a été développé et vérifié
+sur macOS ; ce qui reste à vérifier sous Windows est listé à la fin du guide.
 
 ## Onglets K6 dans NeoLoad
 
@@ -249,7 +246,7 @@ Le script reste exécutable : la référence devient `__ENV.X || 'x'`. En CLI, l
 
 ## Analyse des résultats avec un LLM
 
-Menu **Outils → Analyser les résultats avec Claude…** : choisir un résultat de test (avec rapports HTML), le moteur (Ollama local ou Claude API), puis lancer. Une page web s'ouvre sur `http://localhost:8686` avec trois analyses : performance (goulots, requêtes lentes), rapport exécutif (GO / NO-GO, SLA), comparaison de deux runs.
+Menu **Outils → Analyser les résultats avec Claude…** : choisir un résultat de test (avec rapports HTML générés dans NeoLoad), puis lancer. L'analyse utilise **Claude Code** (abonnement de l'utilisateur, aucune clé d'API). Une page web s'ouvre sur `http://127.0.0.1:8686` (port suivant s'il est pris) : rapport HTML du résultat, puis question libre à Claude.
 
 ```bash
 brew install ollama && ollama serve

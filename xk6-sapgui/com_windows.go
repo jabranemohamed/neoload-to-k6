@@ -31,7 +31,8 @@ type comConn struct {
 // connectCOM opens a connection with SAP GUI:
 //   - SAP Logon (default): the running SAP Logon (started if needed: SAPGUI_LOGON_EXE) through the ROT
 //     (SapROTWr.SapROTWrapper → "SAPGUI" → GetScriptingEngine);
-//   - SAPGUI_ENGINE=control or noGuiMode=true: an in-process scripting engine (SapGui.ScriptingCtrl.1).
+//   - SAPGUI_ENGINE=control: an in-process scripting engine (SapGui.ScriptingCtrl.1). The NeoLoad
+//     noGuiMode parameter is passed by the script but does not change the engine.
 //
 // The connection string (NeoLoad connectionString) is opened with OpenConnectionByConnectionString,
 // a SAP Logon entry (connectionName) with OpenConnection.

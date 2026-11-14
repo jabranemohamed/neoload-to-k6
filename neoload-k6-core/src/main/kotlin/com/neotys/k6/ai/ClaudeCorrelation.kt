@@ -190,7 +190,7 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
         val mapper = ObjectMapper()
         val cmd = mutableListOf<String>()
         val claude = options.claudePath
-        if (System.getProperty("os.name").lowercase().contains("win") && (claude.endsWith(".cmd") || claude.endsWith(".bat"))) cmd += listOf("cmd", "/c")
+        if (System.getProperty("os.name").lowercase().contains("win") && claude.lowercase().let { it.endsWith(".cmd") || it.endsWith(".bat") }) cmd += listOf("cmd", "/c")
         cmd += listOf(claude, "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "acceptEdits",
             "--allowedTools", "Read", "Write", "Edit", "MultiEdit", "Glob", "Grep", "Bash(sh verify.sh:*)", "Bash(sh ./verify.sh:*)",
             "--disallowedTools", "Read(./k6/data/**)", "WebFetch", "WebSearch")
@@ -201,7 +201,9 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
         val env = pb.environment()
         listOf("CLAUDECODE", "CLAUDE_CODE", "CLAUDE_CODE_ENTRYPOINT", "MCP_SESSION_ID").forEach { env.remove(it) }
         val dirs = listOfNotNull(File(claude).parent, File(options.k6Binary).parent)
-        env["PATH"] = (dirs + listOf(env["PATH"] ?: "")).joinToString(File.pathSeparator)
+        // Windows names it "Path": find the key whatever its case, or Claude Code would lose the rest of the PATH
+        val pathKey = env.keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
+        env[pathKey] = (dirs + listOf(env[pathKey] ?: "")).joinToString(File.pathSeparator)
         var turns = 0
         var cost: Double? = null
         var finalText = ""

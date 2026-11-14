@@ -291,7 +291,7 @@ class K6ScenarioPanel extends JPanel {
                     setStatus("scenarios/" + script.getFileName() + " — " + code.lineCount() + " lignes, "
                             + script.getPopulationNames().size() + " population(s) → " + script.getPopulationNames().size() + " scénario(s) k6"
                             + (script.getWarnings().isEmpty() ? "" : ", " + script.getWarnings().size() + " avertissement(s)")
-                            + "  ·  Cliquez une population ou une politique pour surligner son code ; enregistrez le projet (⌘S) pour actualiser.", false);
+                            + "  ·  Cliquez une population ou une politique pour surligner son code ; enregistrez le projet (" + K6LivePanel.SAVE_KEYS + ") pour actualiser.", false);
                     applyPendingSelection();
                 });
             } catch (Throwable ex) {
@@ -419,7 +419,7 @@ class K6ScenarioPanel extends JPanel {
         if (scenarioName == null || dir == null || launching) return;
         final com.neotys.k6.validate.K6ScenarioRunner.Options options = runOptions.toRunner();
         if (options.getK6Binary().isEmpty()) {
-            JOptionPane.showMessageDialog(this, "Binaire k6 introuvable : installez k6 (brew install k6) ou indiquez son chemin "
+            JOptionPane.showMessageDialog(this, "Binaire k6 introuvable : installez k6 (" + K6LivePanel.K6_INSTALL + ") ou indiquez son chemin "
                     + "dans les options du Check User Path K6.", "Lancer le scénario", JOptionPane.ERROR_MESSAGE);
             return;
         }

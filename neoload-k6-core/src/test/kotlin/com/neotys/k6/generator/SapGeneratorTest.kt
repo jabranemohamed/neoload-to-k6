@@ -154,7 +154,9 @@ class SapGeneratorTest {
         assumeTrue(sapK6 != null && k6 != null, "K6_SAPGUI or k6 not available")
         val dir = project()
         // the standard k6 binary is given: the validator switches to the k6 built with xk6-sapgui (K6_SAPGUI)
-        val ok = com.neotys.k6.validate.K6Validator().validate(dir, "VF05", k6!!, workDir = tempDir.resolve("check1"))
+        // SAPGUI_MODE=simulate: on Windows the extension would otherwise drive the real SAP GUI
+        val ok = com.neotys.k6.validate.K6Validator().validate(dir, "VF05", k6!!, env = mapOf("SAPGUI_MODE" to "simulate"),
+            workDir = tempDir.resolve("check1"))
         assertThat(ok.loads && ok.ran).withFailMessage(ok.log).isTrue()
         assertThat(ok.log).contains("xk6-sapgui utilisé")
         val base = com.neotys.k6.validate.K6Validator.SAP_TRACE_BASE
@@ -163,7 +165,7 @@ class SapGeneratorTest {
         assertThat(ok.traces[1].url).isEqualTo("SapSetText wnd[0]/usr/txtRSYST-BNAME")
         assertThat(ok.traces[2].requestBody).contains("value=****** (SAP_PASSWORD)")
         assertThat(ok.traces[7].responseBody).isEqualTo("Success : simulation") // SapRead text
-        val ko = com.neotys.k6.validate.K6Validator().validate(dir, "VF05", k6, env = mapOf("SAPGUI_SIM_FAIL" to "cntlGRID1"),
+        val ko = com.neotys.k6.validate.K6Validator().validate(dir, "VF05", k6, env = mapOf("SAPGUI_MODE" to "simulate", "SAPGUI_SIM_FAIL" to "cntlGRID1"),
             workDir = tempDir.resolve("check2"))
         val failed = ko.traces.filter { !it.ok }
         assertThat(failed.map { it.url }).containsExactly("SapSelect wnd[0]/usr/cntlGRID1/shellcont/shell")

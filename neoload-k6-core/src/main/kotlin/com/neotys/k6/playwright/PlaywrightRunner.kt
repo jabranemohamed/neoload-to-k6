@@ -420,7 +420,7 @@ class PlaywrightRunner {
 
         fun npxOf(npm: String): String {
             val f = File(npm)
-            val name = if (windows) (if (f.name.endsWith(".cmd")) "npx.cmd" else "npx.exe") else "npx"
+            val name = if (windows) (if (f.name.lowercase().endsWith(".cmd")) "npx.cmd" else "npx.exe") else "npx"
             return File(f.parentFile, name).takeIf { it.isFile }?.path ?: name
         }
 

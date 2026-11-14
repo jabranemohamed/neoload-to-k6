@@ -13,8 +13,10 @@ public class NeoLoadK6Agent {
 
     static {
         try {
-            String logPath = System.getProperty("user.home") + "/.neotys/neoload-k6-plugin.log";
-            LOG = new PrintWriter(new FileWriter(logPath, true), true);
+            // %USERPROFILE%\.neotys may not exist on a fresh Windows profile (NeoLoad keeps its settings in %APPDATA%)
+            java.io.File dir = new java.io.File(System.getProperty("user.home"), ".neotys");
+            dir.mkdirs();
+            LOG = new PrintWriter(new FileWriter(new java.io.File(dir, "neoload-k6-plugin.log"), true), true);
         } catch (Exception e) {
             LOG = new PrintWriter(System.out, true);
         }

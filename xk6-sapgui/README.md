@@ -27,7 +27,7 @@ Le script est généré par neoload-to-k6 (onglet **K6 SAP** de NeoLoad, ou CLI)
 
 ## Construire le binaire k6
 
-Go ≥ 1.24 et [xk6](https://github.com/grafana/xk6), depuis la racine du dépôt :
+Go ≥ 1.26 (voir `go.mod` ; GOTOOLCHAIN peut télécharger la bonne version) et [xk6](https://github.com/grafana/xk6), depuis la racine du dépôt :
 
 ```bash
 # Windows (sur le poste Windows, ou en compilation croisée depuis macOS/Linux : GOOS=windows GOARCH=amd64)
@@ -37,8 +37,37 @@ xk6 build v2.3.0 --with github.com/jabranemohamed/neoload-to-k6/xk6-sapgui=./xk6
 xk6 build v2.3.0 --with github.com/jabranemohamed/neoload-to-k6/xk6-sapgui=./xk6-sapgui --output k6-sapgui
 ```
 
-Un `k6-sapgui.exe` prêt à l'emploi est fourni dans `dist/`. L'extension est en Go pur (go-ole, sans CGO).
-Placé dans `~/.neotys/` (`%USERPROFILE%\.neotys\`), à côté du JAR du plugin ou dans le PATH, il est utilisé
+### Binaire 32 bits (SAP GUI 32 bits)
+
+Le composant COM `SapROTWr.SapROTWrapper` de SAP GUI est chargé dans le processus k6 : il faut un k6 **32 bits** pour
+un SAP GUI 32 bits (SAP GUI 7.70, édition 32 bits de SAP GUI 8.0) et un k6 64 bits pour un SAP GUI 64 bits.
+xk6 refuse la cible `windows/386` (« invalid platform ») ; le binaire se compile sans xk6, avec le même k6 v2.3.0 :
+
+```bash
+mkdir build386 && cd build386
+go mod init k6sapgui
+cat > main.go <<'GO'
+package main
+
+import (
+	k6cmd "go.k6.io/k6/v2/cmd"
+
+	_ "github.com/jabranemohamed/neoload-to-k6/xk6-sapgui"
+)
+
+func main() { k6cmd.Execute() }
+GO
+go mod edit -replace github.com/jabranemohamed/neoload-to-k6/xk6-sapgui=../xk6-sapgui
+go get go.k6.io/k6/v2@v2.3.0 && go mod tidy
+GOOS=windows GOARCH=386 CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o ../dist/k6-sapgui-x86.exe .
+```
+
+(Sous PowerShell : `$env:GOOS="windows"; $env:GOARCH="386"; $env:CGO_ENABLED="0"; go build …`.) `k6 version` liste
+bien `k6/x/sapgui` avec ce montage, et le binaire macOS équivalent joue les scripts SAP en simulation.
+
+Un `k6-sapgui.exe` (64 bits) et un `k6-sapgui-x86.exe` (32 bits) prêts à l'emploi sont fournis dans `dist/`. L'extension est en Go pur (go-ole, sans CGO).
+Placé dans `~/.neotys/` (`%USERPROFILE%\.neotys\`), à côté du JAR du plugin ou dans le PATH (sous le nom
+`k6-sapgui.exe` ou `k6-sapgui-x86.exe`), il est utilisé
 automatiquement par le Check User Path K6 et par « Lancer » pour les scripts qui importent `k6/x/sapgui`.
 
 ## Prérequis sur le poste qui joue les scripts (Windows)

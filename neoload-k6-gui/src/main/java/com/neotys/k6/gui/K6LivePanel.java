@@ -55,6 +55,10 @@ class K6LivePanel extends JPanel {
         pwIcon = new ImageIcon(img);
         return pwIcon;
     }
+    /** Windows: Ctrl+S and winget instead of ⌘S and Homebrew in the messages. */
+    static final boolean WINDOWS = System.getProperty("os.name", "").toLowerCase(Locale.ROOT).contains("win");
+    static final String SAVE_KEYS = WINDOWS ? "Ctrl+S" : "⌘S";
+    static final String K6_INSTALL = WINDOWS ? "winget install k6 --source winget" : "brew install k6";
     /** Credentials to provide at run time (never copied from NeoLoad). */
     static final Color CREDENTIALS_AMBER = new Color(214, 140, 0);
     /** Conversion errors: variable not extracted / not resolved. */
@@ -533,7 +537,7 @@ class K6LivePanel extends JPanel {
                                     : " : " + st.getPages() + " page(s), " + st.getActions() + " action(s), " + st.getApiCalls() + " appel(s) API attendus, "
                                       + (st.getStaticSkipped() + st.getAutomatic()) + " chargée(s) par le navigateur"
                                       + (st.getToConfirm() == 0 ? "" : ", ⚠ " + st.getToConfirm() + " à confirmer"))
-                                + "  ·  Cliquez un élément pour surligner son code Playwright ; enregistrez le projet (⌘S) pour actualiser.",
+                                + "  ·  Cliquez un élément pour surligner son code Playwright ; enregistrez le projet (" + SAVE_KEYS + ") pour actualiser.",
                                 false);
                         applyPendingSelection();
                         if (pendingLines != null) { int[] l = pendingLines; pendingLines = null; showCodeLines(l[0], l[1]); }
@@ -542,7 +546,7 @@ class K6LivePanel extends JPanel {
                     setStatus(script.getFileName() + " — " + lines + " lignes, " + counts
                             + (script.getWarnings().isEmpty() ? "" : ", " + script.getWarnings().size() + " avertissement(s)")
                             + (errors == 0 ? "" : ", " + errors + " ERREUR(S) : variable(s) non extraite(s) ou non résolue(s) — voir les éléments en rouge")
-                            + "  ·  Cliquez un élément pour surligner son code K6 ; enregistrez le projet (⌘S) pour actualiser.", errors > 0);
+                            + "  ·  Cliquez un élément pour surligner son code K6 ; enregistrez le projet (" + SAVE_KEYS + ") pour actualiser.", errors > 0);
                     updateBuildCommand(script);
                     refreshCheck(lp, script);
                     boolean selectionAsked = !pendingSelection.isEmpty();
@@ -756,7 +760,7 @@ class K6LivePanel extends JPanel {
                     doc.insertString(doc.getLength(), "• " + w + "\n", normal);
                 }
             }
-            if (doc.getLength() == 0) doc.insertString(0, "Aucun avertissement. Enregistrez le projet dans NeoLoad (⌘S) pour actualiser l'aperçu.", normal);
+            if (doc.getLength() == 0) doc.insertString(0, "Aucun avertissement. Enregistrez le projet dans NeoLoad (" + SAVE_KEYS + ") pour actualiser l'aperçu.", normal);
         } catch (javax.swing.text.BadLocationException ignored) {
         }
         warningsArea.setDocument(doc);

@@ -143,14 +143,16 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
         @JvmStatic
         fun findSapK6(configured: String? = null): String? {
             val windows = System.getProperty("os.name").lowercase().contains("win")
-            val exe = if (windows) "k6-sapgui.exe" else "k6-sapgui"
+            // k6-sapgui-x86.exe: 32-bit build for a 32-bit SAP GUI (SapROTWr is an in-process COM component)
+            val names = if (windows) listOf("k6-sapgui.exe", "k6-sapgui-x86.exe") else listOf("k6-sapgui")
             val candidates = mutableListOf<String>()
             configured?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
             System.getenv("K6_SAPGUI")?.let { candidates.add(it) }
-            candidates.add(File(File(System.getProperty("user.home"), ".neotys"), exe).path)
+            val dirs = mutableListOf(File(System.getProperty("user.home"), ".neotys"))
             runCatching { File(K6Validator::class.java.protectionDomain.codeSource.location.toURI()).parentFile }
-                .getOrNull()?.let { candidates.add(File(it, exe).path) }
-            System.getenv("PATH")?.split(File.pathSeparator)?.forEach { candidates.add(File(it, exe).path) }
+                .getOrNull()?.let { dirs.add(it) }
+            System.getenv("PATH")?.split(File.pathSeparator)?.forEach { dirs.add(File(it)) }
+            for (d in dirs) for (n in names) candidates.add(File(d, n).path)
             return candidates.firstOrNull { File(it).isFile && File(it).canExecute() && hasExtension(it, "k6/x/sapgui") }
         }
 
@@ -164,7 +166,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
 
         /** Where to get k6-sapgui (message shown when no binary with xk6-sapgui is found). */
         const val SAP_BINARY_HINT = "Ce parcours pilote SAP GUI : il faut le binaire k6-sapgui (k6 + extension xk6-sapgui). " +
-            "Windows : copiez dist/k6-sapgui.exe dans %USERPROFILE%\\.neotys\\ (ou dans extlib/ de NeoLoad, ou indiquez-le dans Options…). " +
+            "Windows : copiez dans %USERPROFILE%\\.neotys\\ dist/k6-sapgui.exe (SAP GUI 64 bits) ou dist/k6-sapgui-x86.exe (SAP GUI 32 bits), ou indiquez-le dans Options…. " +
             "macOS / Linux (simulation, sans SAP) : xk6 build v2.3.0 --with github.com/jabranemohamed/neoload-to-k6/xk6-sapgui=./xk6-sapgui --output ~/.neotys/k6-sapgui"
 
         /** Candidate locations of the k6 binary (GUI apps do not inherit the shell PATH on macOS). */
@@ -180,6 +182,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
                 "/opt/homebrew/bin/k6", "/usr/local/bin/k6", "/usr/bin/k6", "/snap/bin/k6",
                 "$home/go/bin/k6", "$home/.local/bin/k6", "$home/bin/k6",
                 "C:\\Program Files\\k6\\k6.exe", "$home\\scoop\\shims\\k6.exe",
+                "${System.getenv("LOCALAPPDATA") ?: "$home\\AppData\\Local"}\\Microsoft\\WinGet\\Links\\k6.exe",
             )
             candidates.firstOrNull { File(it).isFile && File(it).canExecute() }?.let { return it }
             if (!windows) {
@@ -190,7 +193,12 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
                     if (p.waitFor(5, TimeUnit.SECONDS) && p.exitValue() == 0 && out.isNotEmpty() && File(out).canExecute()) return out
                 }
             }
-            return null
+            // Last resort: k6-sapgui (a complete k6 v2.3.0 plus the SAP GUI extension), e.g. a SAP-only Windows workstation
+            val sapNames = if (windows) listOf("k6-sapgui.exe", "k6-sapgui-x86.exe") else listOf("k6-sapgui")
+            val sapDirs = listOfNotNull(File(home, ".neotys"),
+                runCatching { File(K6Validator::class.java.protectionDomain.codeSource.location.toURI()).parentFile }.getOrNull())
+            val sapCandidates = sapDirs.flatMap { d -> sapNames.map { File(d, it) } }
+            return sapCandidates.firstOrNull { it.isFile && it.canExecute() }?.path
         }
 
         /** Parses the `--out json=` file of k6 (one JSON object per line). */

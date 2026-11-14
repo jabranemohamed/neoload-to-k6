@@ -202,7 +202,7 @@ class PlaywrightGeneratorTest {
         val lp = load(dir)
         val out = tempDir.resolve("pw")
         val e = PlaywrightRunner().export(lp.projectDir, lp.project, listOf("P"), out)
-        assertThat(e.files.map { out.relativize(it).toString() }).contains("tests/p.spec.ts", "tests/p.api.spec.ts", "tests/nl-runtime.ts", "package.json", "playwright.config.ts", "README.md")
+        assertThat(e.files.map { out.relativize(it).toString().replace('\\', '/') }).contains("tests/p.spec.ts", "tests/p.api.spec.ts", "tests/nl-runtime.ts", "package.json", "playwright.config.ts", "README.md")
         assertThat(Files.readString(out.resolve("tests/p.spec.ts"))).doesNotContain("@nl:begin")
     }
 }
