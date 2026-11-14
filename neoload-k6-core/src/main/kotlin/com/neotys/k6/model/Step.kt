@@ -130,7 +130,60 @@ data class SqlDisconnectionStep(
     val connectionName: String,
 ) : Step
 
-/** A custom action step (protocol-specific, e.g. SAP, Citrix). */
+/**
+ * NeoLoad Try…Catch: the try steps run; if one of them fails (error or, when [catchAssertions], failed
+ * assertion) NeoLoad jumps to the catch steps. Generated as a JavaScript try { } catch (e) { }.
+ */
+data class TryStep(
+    val name: String? = null,
+    val steps: List<Step> = emptyList(),
+    val catchSteps: List<Step> = emptyList(),
+    val catchErrors: Boolean = true,
+    val catchAssertions: Boolean = false,
+) : Step
+
+/**
+ * NeoLoad SAP GUI advanced action (SapConnect, SapSetText, SapPress, SapClick…), generated as
+ * xk6-sapgui code (SAP GUI Scripting API, Windows). [parameters] are the NeoLoad parameters
+ * (objectId, value, key, caretPosition…), without the encrypted ones, whose names are in [encrypted].
+ */
+data class SapStep(
+    /** NeoLoad action type without the "Sap" prefix: Connect, SetText, Press, Click… */
+    val action: String,
+    val name: String,
+    val parameters: Map<String, String> = emptyMap(),
+    val encrypted: Set<String> = emptySet(),
+    val uid: String? = null,
+    /** Screen recorded by NeoLoad for this action (recorded-screenshots/sc_….jpg), relative to the project. */
+    val screenshot: String? = null,
+    /** Text read by a SapRead action during the recording (recorded-responses/res_…). */
+    val recordedResponse: String? = null,
+) : Step {
+    val objectId: String? get() = parameters["objectId"]?.takeIf { it.isNotBlank() }
+    val objectType: String? get() = parameters["objectType"]?.takeIf { it.isNotBlank() }
+}
+
+/** Nested step lists of a container step (transaction, loop, if/else, switch, try/catch), in execution order. */
+val Step.children: List<List<Step>>
+    get() = when (this) {
+        is TransactionStep -> listOf(transaction.steps)
+        is LoopStep -> listOf(loop.steps)
+        is WhileStep -> listOf(whileLoop.steps)
+        is IfStep -> listOfNotNull(ifThenElse.then.steps, ifThenElse.elseContainer?.steps)
+        is SwitchStep -> switch.cases.map { it.steps } + listOfNotNull(switch.defaultCase?.steps)
+        is TryStep -> listOf(steps, catchSteps)
+        else -> emptyList()
+    }
+
+/** Every step of [steps] and of their nested containers, depth first, in execution order. */
+fun flattenSteps(steps: List<Step>): Sequence<Step> = sequence {
+    for (s in steps) {
+        yield(s)
+        for (c in s.children) yieldAll(flattenSteps(c))
+    }
+}
+
+/** A custom action step (protocol-specific, e.g. Citrix). */
 data class CustomActionStep(
     val type: String,
     val name: String? = null,

@@ -7,3 +7,4 @@
 *.png binary
 *.mp4 binary
 *.gz binary
+*.exe binary

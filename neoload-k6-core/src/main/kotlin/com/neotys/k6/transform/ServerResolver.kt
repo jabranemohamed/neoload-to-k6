@@ -59,6 +59,7 @@ class ServerResolver(private val servers: List<Server>) {
                     step.switch.cases.forEach { collectServerRefs(it.steps, refs) }
                     step.switch.defaultCase?.let { collectServerRefs(it.steps, refs) }
                 }
+                is TryStep -> { collectServerRefs(step.steps, refs); collectServerRefs(step.catchSteps, refs) }
                 else -> {} // No server refs in other step types
             }
         }

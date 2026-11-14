@@ -224,6 +224,7 @@ class PlaywrightGenerator {
                     is WhileStep -> { st.whileLoop.conditions.forEach { scan(it.operand1); scan(it.operand2) }; walk(st.whileLoop.steps) }
                     is IfStep -> { st.ifThenElse.conditions.forEach { scan(it.operand1); scan(it.operand2) }; walk(st.ifThenElse.then.steps); st.ifThenElse.elseContainer?.let { walk(it.steps) } }
                     is SwitchStep -> { scan(st.switch.value); st.switch.cases.forEach { walk(it.steps) }; st.switch.defaultCase?.let { walk(it.steps) } }
+                    is TryStep -> { walk(st.steps); walk(st.catchSteps) }
                     is JavaScriptStep -> Regex("""getValue\(\s*["']([^"']+)""").findAll(st.originalScript ?: st.script).forEach { refs += it.groupValues[1] }
                     else -> {}
                 }
@@ -371,6 +372,23 @@ class PlaywrightGenerator {
                     }
                     end()
                 }
+                is TryStep -> {
+                    mark("try", s.name ?: "try")
+                    b.openBlock("try")
+                    steps(s.steps)
+                    b.closeBlock()
+                    b.openBlock("catch (e)")
+                    b.line("console.error('Try…Catch : ' + e);")
+                    steps(s.catchSteps)
+                    b.closeBlock()
+                    end()
+                }
+                is SapStep -> {
+                    mark("sap", s.name, "Sap${s.action}")
+                    b.line("nlTodo(${str("${s.name} : action SAP GUI (client Windows) non jouable dans un navigateur — voir l'onglet K6 SAP")});")
+                    if (warnings.none { it.startsWith("SAP GUI") }) warnings += "SAP GUI : actions du client lourd SAP non convertibles en Playwright (voir l'onglet K6 SAP)"
+                    end()
+                }
                 is KafkaSendStep, is SqlConnectionStep, is SqlStatementStep, is SqlDisconnectionStep, is CustomActionStep -> {
                     val (kind, name) = when (s) {
                         is KafkaSendStep -> "kafka" to s.name
@@ -466,6 +484,7 @@ class PlaywrightGenerator {
                     is IfStep -> walk(s.ifThenElse.then.steps)
                     is WhileStep -> walk(s.whileLoop.steps)
                     is SwitchStep -> s.switch.cases.firstOrNull()?.let { walk(it.steps) }
+                    is TryStep -> walk(s.steps)
                     else -> {}
                 }
             }

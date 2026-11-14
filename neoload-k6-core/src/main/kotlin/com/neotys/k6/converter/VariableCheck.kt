@@ -95,6 +95,7 @@ object VariableCheck {
                         step.switch.cases.forEach { walk(it.steps, path + stepName) }
                         step.switch.defaultCase?.let { walk(it.steps, path + stepName + "Default") }
                     }
+                    is TryStep -> { walk(step.steps, path + stepName); walk(step.catchSteps, path + stepName + "Catch") }
                     else -> {}
                 }
             }

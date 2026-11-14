@@ -64,6 +64,10 @@ data class GeneratorContext(
     val nameCounters: MutableMap<String, Int> = mutableMapOf(),
     /** Emit source-map marker comments around every NeoLoad element (see SourceMapMarkers) */
     val sourceMap: Boolean = false,
+    /** SAP connection string → constant (SAP_CONNECTION, SAP_CONNECTION_2…) */
+    val sapConnections: MutableMap<String, String> = mutableMapOf(),
+    /** `${File.password}` column used for SAP password fields encrypted in NeoLoad (null: __ENV only) */
+    val sapPasswordRef: String? = null,
 )
 
 /**

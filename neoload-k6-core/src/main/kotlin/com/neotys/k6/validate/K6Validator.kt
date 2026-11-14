@@ -113,6 +113,60 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
     }
 
     companion object {
+        /**
+         * Trace ids of the SAP GUI actions start here (id = SAP_TRACE_BASE + index of the action among the "sap"
+         * source-map nodes); HTTP requests keep ids 0, 1, 2…
+         */
+        const val SAP_TRACE_BASE = 100_000
+
+        private val extensionCache = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+        /** True if `<binary> version` lists the k6 extension [module] (k6/x/sapgui…). Cached per binary and date. */
+        @JvmStatic
+        fun hasExtension(binary: String, module: String): Boolean {
+            val f = File(binary)
+            val key = "${f.absolutePath}|${f.lastModified()}|$module"
+            return extensionCache.getOrPut(key) {
+                runCatching {
+                    val p = ProcessBuilder(binary, "version").redirectErrorStream(true).start()
+                    val out = p.inputStream.bufferedReader().readText()
+                    p.waitFor(20, TimeUnit.SECONDS)
+                    out.contains(module)
+                }.getOrDefault(false)
+            }
+        }
+
+        /**
+         * k6 built with xk6-sapgui: [configured] if it has the extension, else K6_SAPGUI, ~/.neotys/k6-sapgui[.exe],
+         * k6-sapgui[.exe] next to the plugin JAR (NeoLoad extlib/), then in the PATH.
+         */
+        @JvmStatic
+        fun findSapK6(configured: String? = null): String? {
+            val windows = System.getProperty("os.name").lowercase().contains("win")
+            val exe = if (windows) "k6-sapgui.exe" else "k6-sapgui"
+            val candidates = mutableListOf<String>()
+            configured?.takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+            System.getenv("K6_SAPGUI")?.let { candidates.add(it) }
+            candidates.add(File(File(System.getProperty("user.home"), ".neotys"), exe).path)
+            runCatching { File(K6Validator::class.java.protectionDomain.codeSource.location.toURI()).parentFile }
+                .getOrNull()?.let { candidates.add(File(it, exe).path) }
+            System.getenv("PATH")?.split(File.pathSeparator)?.forEach { candidates.add(File(it, exe).path) }
+            return candidates.firstOrNull { File(it).isFile && File(it).canExecute() && hasExtension(it, "k6/x/sapgui") }
+        }
+
+        /** The k6 binary to run [scriptText]: a SAP GUI script needs k6 built with xk6-sapgui. */
+        @JvmStatic
+        fun binaryFor(scriptText: String?, configured: String): String {
+            if (scriptText == null || !scriptText.contains("k6/x/sapgui")) return configured
+            if (hasExtension(configured, "k6/x/sapgui")) return configured
+            return findSapK6() ?: configured
+        }
+
+        /** Where to get k6-sapgui (message shown when no binary with xk6-sapgui is found). */
+        const val SAP_BINARY_HINT = "Ce parcours pilote SAP GUI : il faut le binaire k6-sapgui (k6 + extension xk6-sapgui). " +
+            "Windows : copiez dist/k6-sapgui.exe dans %USERPROFILE%\\.neotys\\ (ou dans extlib/ de NeoLoad, ou indiquez-le dans Options…). " +
+            "macOS / Linux (simulation, sans SAP) : xk6 build v2.3.0 --with github.com/jabranemohamed/neoload-to-k6/xk6-sapgui=./xk6-sapgui --output ~/.neotys/k6-sapgui"
+
         /** Candidate locations of the k6 binary (GUI apps do not inherit the shell PATH on macOS). */
         fun findK6(configured: String? = null): String? {
             val candidates = mutableListOf<String>()
@@ -249,6 +303,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
                     is com.neotys.k6.model.WhileStep -> walk(step.whileLoop.steps)
                     is com.neotys.k6.model.IfStep -> { walk(step.ifThenElse.then.steps); step.ifThenElse.elseContainer?.let { walk(it.steps) } }
                     is com.neotys.k6.model.SwitchStep -> { step.switch.cases.forEach { walk(it.steps) }; step.switch.defaultCase?.let { walk(it.steps) } }
+                    is com.neotys.k6.model.TryStep -> { walk(step.steps); walk(step.catchSteps) }
                     else -> {}
                 }
             }
@@ -350,6 +405,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
                 ?: if (script != null && script.contains("k6/x/kafka") && log.contains("k6/x/kafka")) "k6/x/kafka" else null
             return when {
                 unknown == null -> null
+                unknown.startsWith("k6/x/sapgui") -> SAP_BINARY_HINT
                 unknown.startsWith("k6/x/kafka") ->
                     "Ce script publie sur Kafka : utilisez un binaire k6 construit avec xk6-kafka (CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0) et choisissez-le comme binaire k6."
                 else -> "Extension k6 manquante ($unknown) : construisez un binaire k6 avec xk6 et choisissez-le comme binaire k6."
@@ -438,6 +494,11 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
         val outDir = script.parent.parent ?: script.parent
         val scriptText = runCatching { Files.readString(script) }.getOrNull()
         val envArgs = (env + ("NL_BODY_LIMIT" to bodyLimit.toString())).flatMap { (k, v) -> listOf("--env", "$k=$v") }
+        // SAP GUI script: k6 built with xk6-sapgui (simulation outside Windows)
+        val k6Binary = binaryFor(scriptText, k6Binary).also { b ->
+            if (b != k6Binary) logLine("# Parcours SAP GUI : binaire k6 avec xk6-sapgui utilisé : $b" +
+                (if (System.getProperty("os.name").lowercase().contains("win")) "" else " (simulation : SAP GUI n'existe que sous Windows)"))
+        }
 
         // 1. The script loads (syntax, imports, init code)
         onPhase(Phase.INSPECT)

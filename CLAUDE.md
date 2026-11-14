@@ -19,6 +19,7 @@ neoload-to-k6/
 ├── neoload-k6-gui/             # Plugin GUI NeoLoad (Java Agent Swing)
 ├── neoload-k6-action/          # Custom Action NeoLoad (palette d'actions)
 ├── neoload-results-analyzer/   # Analyse des résultats avec LLM
+├── xk6-sapgui/                 # Extension k6 (Go) k6/x/sapgui : SAP GUI Scripting (Windows) + mode simulation
 └── example/                    # Projets NeoLoad de démonstration
     ├── neoload-project/        #   as-code YAML (default.yaml) + sortie K6 attendue (k6-output/)
     └── neoload-native-project/ #   natif (.nlp + config.zip) : K6_Demo, cible https://quickpizza.grafana.com
@@ -105,7 +106,7 @@ Deux nouvelles entrées apparaissent dans le menu **Outils** (ou **Tools**) :
 - **Exporter vers K6...**
 - **Analyser les résultats avec Claude...**
 
-et les onglets **K6**, **K6 Kafka**, **K6 SQL** et **Playwright** apparaissent dans **Design**, après **Monitors & Connectors**.
+et les onglets **K6**, **K6 Kafka**, **K6 SQL**, **K6 SAP** et **Playwright** apparaissent dans **Design**, après **Monitors & Connectors**.
 
 ### Vérification
 
@@ -319,6 +320,50 @@ affichés dans l'arbre et teintés en permanence dans le code (`JsCodeView.Regio
 (`kafka-credentials`, `sql-credentials`) en ambre avec une clé dans la gouttière, car leur valeur n'est jamais
 copiée depuis NeoLoad et doit être fournie par `__ENV` au lancement.
 
+#### Onglet « K6 SAP » (SAP GUI, xk6-sapgui)
+
+Troisième onglet protocole (`K6LivePanel.Flavor.SAP`, violet) : parcours contenant une action avancée SAP GUI
+(`SapConnect`, `SapSetText`, `SapPress`, `SapClick`, `SapFocus`, `SapSelect`, `SapRead`, `SapClose`… : les 19 actions de
+`extlib/neotys-sap-gui-actions-*.jar`). Le parser en fait des `SapStep` (action sans le préfixe `Sap`, paramètres NeoLoad
+`objectId`, `value`, `key`, `caretPosition`, `rows`, `optionValue`…, noms des paramètres chiffrés, capture
+`screenshotFileDescription`, réponse `responsePageFileDescription` des `SapRead`) ; `generator/SapGenerator.kt` écrit :
+
+- `import sapgui from 'k6/x/sapgui'`, `const SAP_CONNECTION = __ENV.SAP_CONNECTION || '<connectionString>'`, `let sap = null`
+  (session du VU) — nœuds `sap-config` › `sap-connection`, `sap-credentials`, `sap-session` ;
+- une ligne par action : `sap = sapgui.connect(SAP_CONNECTION)`, `sap.setText('wnd[0]/usr/txtX', valeur)`,
+  `sap.press('wnd[0]', 'Enter')`, `sap.click(id)`, `sap.select(id, { rows: '0' })`, `sap.read(id)`… (identifiant sans
+  `ses[0]/`, autres paramètres NeoLoad en options ; `textVariable`/`typeVariable` d'un `SapRead` → `ctx.x = sapRead.text`) ;
+- **valeurs chiffrées jamais copiées** : `GuiPasswordField` → `SAP_PASSWORD`, autre champ → `SAP_<NOM_OBJET>` (ex.
+  `SAP_BTCH2170_USERNAME`) ; si la variable fichier qui donne l'utilisateur a une colonne `password`/`mdp`/`mot de passe`,
+  le script prend `SAP_PASSWORD` et, à défaut, cette colonne (`get_credentials()['password']`, lue dans le CSV au rejeu).
+
+Sous l'arbre, **« Écran enregistré par NeoLoad »** montre la capture (`recorded-screenshots/sc_….jpg`) de l'action SAP
+sélectionnée (double-clic : ouverture), son identifiant, les variables d'environnement attendues et, pour un `SapRead`, le
+texte lu à l'enregistrement (`<Message prettyType="Success">…` de `recorded-responses/`). Le i-ème nœud `sap` du source map
+est la i-ème action de `LoadedProject.sapStepsOf()` (même ordre de parcours). Une sélection NeoLoad qui traverse un
+Try…Catch (`…|try|Try|05 - …|Select GuiShell`) est reprise : les niveaux sans nœud k6 (« Try », « Catch ») sont sautés.
+
+Binaire : extension Go `xk6-sapgui/` du dépôt (voir son README) ; `dist/k6-sapgui.exe` = k6 v2.3.0 + extension, compilé
+depuis macOS (`GOOS=windows`). Sous Windows elle pilote SAP GUI par COM (SAP Logon via `SapROTWr.SapROTWrapper`, ou
+`SapGui.ScriptingCtrl.1` avec `SAPGUI_ENGINE=control`), un fil système par connexion ; ailleurs, ou avec
+`SAPGUI_MODE=simulate`, elle simule (journal `sapgui[simulate] …`, `SAPGUI_SIM_FAIL=<texte>` pour faire échouer une action).
+Métriques `sap_action_duration`, `sap_actions`, `sap_action_failed`, `sap_server_time`, `sap_round_trips`.
+
+**Check User Path K6 d'un parcours SAP** : en mode vérification, chaque action est enveloppée dans
+`nlSapTrace(id, 'SapSetText', 'wnd[0]/…', paramètres, () => sap.setText(…))` (id = `K6Validator.SAP_TRACE_BASE` 100 000 +
+rang de l'action parmi les nœuds `sap`) : trace `@@NLTRACE@@` avec méthode `SAP`, statut 200 ou 0 + erreur, durée,
+transaction / programme / écran / temps serveur (`sap.info()`), texte lu par un `SapRead` ; valeurs chiffrées affichées
+`****** (SAP_PASSWORD)`. Le dialogue les montre dans l'arbre et le tableau (statut OK / erreur, « ✔ Action SAP jouée sans
+erreur »). Le binaire est choisi par `K6Validator.binaryFor` : si le script importe `k6/x/sapgui` et que le binaire
+configuré ne contient pas l'extension (`k6 version`), `findSapK6` cherche `K6_SAPGUI`, `~/.neotys/k6-sapgui[.exe]`,
+`k6-sapgui[.exe]` à côté du JAR du plugin (`extlib/`), puis le PATH (idem pour « Lancer » de l'onglet Runtime) ; sinon
+message `SAP_BINARY_HINT`. Sur le poste de dev, `~/.neotys/k6-sapgui` (build macOS, simulation) est installé ; vérifié
+dans NeoLoad sur RAPSODIE : CDT_Geneartion_JDD_SE16 20 actions, CDT_VF05 24 actions conformes (simulation).
+Vérifié : les 14 parcours du projet **RAPSODIE** (`~/Downloads/Rapsodie/Script/RAPSODIE_v1`, 418 actions SAP, SNC,
+`Users_SAP.csv` avec mot de passe en clair : jamais commité) convertis et joués en simulation (0 erreur ; catch joué avec
+`SAPGUI_SIM_FAIL`), onglet vérifié dans NeoLoad. **Pas encore joué contre un vrai SAP** : à faire sur le poste GRDF
+(SAP GUI + scripting activé côté serveur `sapgui/user_scripting` et côté client, notifications de scripting désactivées).
+
 #### Onglet « Playwright » (scripts Playwright des parcours)
 
 4ᵉ onglet de la vue Design, après « K6 SQL » : c'est le même panneau (`K6LivePanel.Flavor.PLAYWRIGHT`, icône deux
@@ -443,6 +488,7 @@ cupclose | rtclose                    # ferme la fenêtre Check User Path K6 / l
 aicorr CDT01 - Navigation_IA ; aimodel opus ; airun   # ouvre « Corrélation k6 avec Claude », règle le modèle, lance ; aistop arrête
 k6check                               # ouvre « Vérifier la conversion » dans le panneau K6 affiché
 k6menu                                # ouvre le menu « Actions K6 ▾ » (NeoLoad doit être au premier plan, sinon le menu se referme)
+tab-sap                               # onglet K6 SAP (aperçu de l'écran enregistré sous l'arbre)
 tab-playwright ; pwmode api|browser   # onglet Playwright, mode du script
 pwvalidate ; pwrun ; pwrow 2 ; pwtab Capture ; pwclose   # « Check User Path Playwright » : ouvre, lance, étape, onglet, ferme
 cmpopen ; cmpset rounds=2 alt=true connect=false ; cmprun   # « Compare validation NL vs K6 » : ouvre, règle, lance
@@ -541,6 +587,8 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 | Switch | `switch/case` |
 | GoToNext | `return;` |
 | Fork (parallèle) | Séquentiel (K6 n'a pas de threads) |
+| Try…Catch (`try-action`) | `try { … } catch (e) { console.error(…); <étapes du catch> }` : le catch est joué quand une étape lève une exception (action SAP, Kafka, SQL, JS) ; un statut HTTP en erreur ne lève pas d'exception en k6 |
+| Actions SAP GUI (`SapConnect`, `SapSetText`, `SapPress`, `SapClick`…) | `sap = sapgui.connect(SAP_CONNECTION)` puis `sap.setText/press/click/focus/select/doubleClick/read/close(id, …)` (`k6/x/sapgui`, extension `xk6-sapgui/`) ; valeurs chiffrées → `SAP_PASSWORD` / `SAP_<CHAMP>` |
 | Kafka (KafkaSendAction) | Code exécutable `xk6-kafka` v2.1.0 : `Producer` + `produce()` (import `k6/x/kafka`), `sasl`/`tls` depuis `security.protocol`/`sasl.mechanism`/`sasl.jaas.config`, `SchemaRegistry` + `SCHEMA_TYPE_AVRO` si `value.serializer` est Avro, `headers`, `acks`, `compression.type` |
 | SQL Connection (action avancée) | `const db_<conn> = sql.open(driver_<id>, DB_<CONN>_DSN)` au scope module (`k6/x/sql` + `k6/x/sql/driver/<id>`), DSN dérivée de l'URL JDBC, identifiants via `__ENV.DB_<CONN>_USER/_PASSWORD` |
 | SQL (UPDATE / QUERY) | `sqlExec(db, name, statement)` / `const rowsN = sqlQuery(...)` (wrappers chronométrés → métriques `sql_duration`, `sql_errors`) ; `variableName` → `sqlVariables(ctx, name, rows)` qui expose `${name}`, `${name_col}`, `${name_col_N}`, `${name_col_count}` comme NeoLoad |
@@ -720,7 +768,7 @@ neoload-k6-core/src/main/kotlin/com/neotys/k6/
 ├── parser/         # Parsing YAML NeoLoad
 │   └── xml/        # Parsing XML natif (repository.xml)
 ├── transform/      # Résolution serveurs, variables, corrélations
-├── generator/      # Génération code K6 (RequestGenerator, ExtractorGenerator, SourceMap, etc.)
+├── generator/      # Génération code K6 (RequestGenerator, ExtractorGenerator, SourceMap, SapGenerator, etc.)
 ├── converter/      # Pipeline de conversion + rapport ; LiveConverter (conversion en mémoire + source map)
 ├── playwright/     # PlaywrightGenerator (modes API / navigateur), PlaywrightRunner (export, rejeu, couverture)
 └── output/         # Écriture fichiers (scripts, helpers, README, data/)
@@ -762,9 +810,11 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 69 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
-# générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
+# 74 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
+# générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
 # comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel), WebSocket (serveur WS local + vrai k6)
+# SapGeneratorTest rejoue un script SAP en simulation et fait un Check User Path K6 SAP si K6_SAPGUI=<k6 construit avec xk6-sapgui>
+# (ex. ~/.neotys/k6-sapgui) ; tests Go : cd xk6-sapgui && go test ./...
 ```
 
 ### Ajouter un nouveau type d'extracteur
@@ -883,7 +933,8 @@ ses nœuds requête rendent `[name=…;path=…;uid=…]` par `convertValueToTex
 
 - **Ordre des requêtes** : `K6Generator` (marqueurs du source map), les ids `nlTrace`, `K6Validator.requestsOf` et le
   parcours de `VariableCheck` parcourent les étapes dans le même ordre : Init, Actions, End ; dans un If, Then puis Else ;
-  dans un Switch, les cas puis Default. Tout nouveau type de conteneur doit être ajouté partout, sinon l'arbre du Check
+  dans un Switch, les cas puis Default ; dans un Try…Catch, Try puis Catch (`Step.children`, `UserPath.allSteps()`).
+  Tout nouveau type de conteneur doit être ajouté partout, sinon l'arbre du Check
   User Path K6 associe les traces aux mauvaises requêtes.
 - **Mode vérification** (`validationTags`) : tags `nl_recorded`, `nlTrace`, `__nlLast` et requêtes statiques sautées
   n'existent que pour le Check User Path K6 ; un export normal ne doit jamais les contenir.
@@ -952,7 +1003,8 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **XPath extractors** | K6 n'a pas de support XPath natif → TODO commenté |
 | **NeoLoad JS runtime** | Le JS NeoLoad utilise `context.variableManager` — converti automatiquement mais revue manuelle recommandée |
 | **Variables fichier (changePolicy)** | Le `changePolicy` NeoLoad n'a pas d'équivalent exact en K6 |
-| **Protocoles non-HTTP** | SAP, Citrix → signalés comme non convertibles |
+| **Protocoles non-HTTP** | Citrix et autres actions personnalisées → signalés comme non convertibles (SAP GUI : voir ligne SAP) |
+| **SAP GUI** | Converti en `k6/x/sapgui` (extension `xk6-sapgui/`, binaire `dist/k6-sapgui.exe`) : Windows uniquement, SAP GUI installé avec le scripting autorisé côté serveur et client ; une application graphique par machine → quelques dizaines de VU par poste. Vérifié en simulation seulement (RAPSODIE) : premier rejeu réel à faire sur le poste GRDF. Check User Path K6 : actions SAP tracées (`nlSapTrace`), binaire `k6-sapgui` choisi automatiquement |
 | **Kafka** | Converti en code xk6-kafka v2.1.0 — nécessite un binaire k6 buildé avec `CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0` (le k6 standard ne connaît pas `k6/x/kafka`, et le provisioning automatique ne couvre pas cette extension communautaire). Truststore JKS à exporter en PEM. Seule l'action d'envoi (`KafkaSendAction`) est convertie |
 | **SQL** | `autoCommit=false` / `batchSize` NeoLoad sans équivalent (xk6-sql est en auto-commit) ; plusieurs ordres dans un même `sqlStatement` peuvent être refusés par certains drivers ; Oracle et DB2 sans driver xk6-sql officiel |
 | **Variables non résolues** | Signalées en rouge mais non corrigées : vérifier dans NeoLoad l'extracteur manquant (souvent présent dans un autre parcours) ou l'élément désactivé |

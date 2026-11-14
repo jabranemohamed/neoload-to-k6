@@ -434,6 +434,7 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
                         elseContainer = s.ifThenElse.elseContainer?.let { it.copy(steps = strip(it.steps)) }))
                     is SwitchStep -> SwitchStep(s.switch.copy(cases = s.switch.cases.map { it.copy(steps = strip(it.steps)) },
                         defaultCase = s.switch.defaultCase?.let { it.copy(steps = strip(it.steps)) }))
+                    is TryStep -> s.copy(steps = strip(s.steps), catchSteps = strip(s.catchSteps))
                     else -> s
                 }
             }

@@ -135,6 +135,7 @@ object NlK6Comparison {
                 is WhileStep -> walk(step.whileLoop.steps, phase, group, path)
                 is IfStep -> { walk(step.ifThenElse.then.steps, phase, group, path); step.ifThenElse.elseContainer?.let { walk(it.steps, phase, group, path) } }
                 is SwitchStep -> { step.switch.cases.forEach { walk(it.steps, phase, group, path) }; step.switch.defaultCase?.let { walk(it.steps, phase, group, path) } }
+                is TryStep -> { walk(step.steps, phase, group, path); walk(step.catchSteps, phase, group, path) }
                 else -> {}
             }
         }

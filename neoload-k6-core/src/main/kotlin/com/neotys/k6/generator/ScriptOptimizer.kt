@@ -210,6 +210,8 @@ object ScriptOptimizer {
         if (str.startsWith("/") && !str.contains(" ")) return false
         // Skip selector-like strings
         if (str.startsWith(".") || str.startsWith("#")) return false
+        // Skip SAP GUI object ids (wnd[0]/usr/txtX): kept inline, as in the NeoLoad tree
+        if (str.matches(Regex("(ses\\[\\d+]/)?(wnd|app)\\[\\d+].*"))) return false
 
         return true
     }

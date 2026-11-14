@@ -212,7 +212,9 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
         private val output = java.util.ArrayDeque<String>()
 
         internal fun start() {
-            val cmd = mutableListOf(options.k6Binary, "run", "--no-color", "--no-usage-report",
+            val binary = K6Validator.binaryFor(scriptsText(), options.k6Binary)
+            if (binary != options.k6Binary) onLog("# Scénario SAP GUI : binaire k6 avec xk6-sapgui utilisé : $binary")
+            val cmd = mutableListOf(binary, "run", "--no-color", "--no-usage-report",
                 "--address", "localhost:$port", "--out", "json=$jsonOut")
             options.env.forEach { (k, v) -> cmd += listOf("--env", "$k=$v") }
             cmd += prepared.scenarioFile.toString()

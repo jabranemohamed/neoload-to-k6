@@ -7,6 +7,7 @@ JAR compilés avec le JDK 21 (bytecode Java 21, NeoLoad 2025.3 / 2026.x). Ils so
 | `neoload-k6-gui.jar` | Plugin NeoLoad (Java Agent) : menus Outils, onglets K6 et Playwright dans Design, K6 dans Runtime / Results |
 | `neoload-k6-cli.jar` | Conversion en ligne de commande, sans NeoLoad ouvert |
 | `neoload-k6-action.jar` | Custom Action pour la palette NeoLoad (optionnel) |
+| `k6-sapgui.exe` | k6 v2.3.0 + extension `xk6-sapgui` : joue les scripts SAP GUI (onglet « K6 SAP ») sous Windows, 48 Mo |
 
 ## 1. Plugin NeoLoad
 
@@ -67,6 +68,24 @@ variables `--env` des options si les cibles en ont besoin.
 - Mot de passe des champs « mot de passe » du mode navigateur : `NL_PASSWORD=…` dans les variables d'environnement des
   options (jamais copié depuis NeoLoad).
 
+## 3 ter. SAP GUI (onglet « K6 SAP »)
+
+`k6-sapgui.exe` est un k6 v2.3.0 qui contient l'extension `k6/x/sapgui` (dossier `xk6-sapgui/` du dépôt) : il joue les
+scripts des parcours SAP GUI en pilotant SAP GUI pour Windows par l'API SAP GUI Scripting.
+
+- Poste : SAP GUI 7.70 / 8.x installé, SAP Logon accessible, session Windows ouverte.
+- Scripting autorisé côté serveur (`sapgui/user_scripting = TRUE`, transaction RZ11) et côté client (Options SAP GUI →
+  Accessibilité et scripting → Scripting : activer ; décocher les notifications « un script s'attache / ouvre une
+  connexion », sinon chaque VU attend un clic).
+- Lancement : `.\k6-sapgui.exe run --env SAP_PASSWORD=… scripts\mon-parcours.js` (le mot de passe chiffré dans NeoLoad
+  n'est jamais copié ; `SAP_CONNECTION` remplace la chaîne de connexion SAP Logon ; `SAPGUI_SCREENSHOT_DIR=C:\temp\sap`
+  enregistre une capture à chaque action en erreur).
+- Vérifier d'abord le déroulé sans SAP : `.\k6-sapgui.exe run --env SAPGUI_MODE=simulate scripts\mon-parcours.js`.
+- Copier `k6-sapgui.exe` dans `%USERPROFILE%\.neotys\` (ou dans `extlib\` de NeoLoad) : le Check User Path K6 et
+  « Lancer » l'utilisent automatiquement pour les parcours SAP (chaque action SAP y apparaît avec ✔/✖, durée,
+  transaction et erreur) ; un autre emplacement s'indique dans **Options…** (binaire k6).
+- **Non encore vérifié contre un vrai SAP** : premier rejeu à faire sur ce poste, avec un SAP de recette et 1 VU.
+
 ## 4. CLI
 
 ```
@@ -78,6 +97,8 @@ Java 21 requis (`java -version`) ; le JRE fourni avec NeoLoad convient :
 `"C:\Program Files\NeoLoad 2026.2\jre\bin\java.exe" -jar neoload-k6-cli.jar ...`
 
 ## Points non encore vérifiés sous Windows
+
+- **SAP GUI** : `k6-sapgui.exe` compilé depuis macOS, jamais lancé sur Windows ni contre SAP (voir 3 ter).
 
 Le plugin a été développé et testé sur macOS. Sous Windows :
 

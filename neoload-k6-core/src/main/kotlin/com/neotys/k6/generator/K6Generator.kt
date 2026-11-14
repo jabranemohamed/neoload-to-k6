@@ -61,6 +61,7 @@ class K6Generator {
             trackLastResponse = validationTags || hasRedirectRequests(userPath),
             validationTags = validationTags,
             ignoreExtensions = ignoreExtensions.map { it.lowercase().let { e -> if (e.startsWith(".")) e else ".$e" } }.toSet(),
+            sapPasswordRef = SapGenerator.passwordColumnRef(userPath, relevantVariables),
         )
 
         val body = K6ScriptBuilder()
@@ -89,6 +90,10 @@ class K6Generator {
         // Generate SQL connections (xk6-sql) if the path runs SQL statements
         val sqlSteps = SqlGenerator.collectSqlSteps(userPath)
         SqlGenerator.generateDeclarations(sqlSteps, body, context)
+
+        // SAP GUI actions (xk6-sapgui): connection, encrypted values from __ENV, session of the VU
+        val sapSteps = SapGenerator.collect(userPath)
+        SapGenerator.generateDeclarations(sapSteps, body, context)
 
         // Generate K6 options (only if embedding scenario in script)
         if (embedScenario) {
@@ -120,7 +125,7 @@ class K6Generator {
         body.openBlock("export default function ()")
 
         // Cookie jar management based on session policy (a new browser for every iteration)
-        if (userPath.userSession == UserSession.RESET_ON) {
+        if (userPath.userSession == UserSession.RESET_ON && (context.trackLastResponse || usesWebSocket || hasHttpRequest(userPath))) {
             imports.needHttp()
             if (hasInit) body.line("if (__nlInit !== null) http.cookieJar().clear(); // Session reset ON (Init cookies kept on the first iteration)")
             else body.line("http.cookieJar().clear(); // Session reset ON")
@@ -196,6 +201,7 @@ class K6Generator {
             needsKafka = kafkaSteps.isNotEmpty(),
             needsSql = !sqlSteps.isEmpty,
             sqlDrivers = sqlSteps.connections.mapNotNull { SqlGenerator.parseJdbcUrl(it.connectionUrl).driver?.id }.distinct(),
+            needsSap = sapSteps.isNotEmpty(),
             sourceMap = extracted?.nodes ?: emptyList(),
         )
     }
@@ -239,6 +245,8 @@ class K6Generator {
         is SqlStatementStep -> Triple("sql", step.name, "${step.type} (${step.connectionName})")
         is SqlDisconnectionStep -> Triple("sql-disconnection", step.name, step.connectionName)
         is CustomActionStep -> Triple("custom", step.name ?: step.type, step.type)
+        is TryStep -> Triple("try", step.name ?: "try", null)
+        is SapStep -> Triple("sap", step.name, "Sap${step.action}" + (step.objectId?.let { " $it" } ?: ""))
     }
 
     /**
@@ -303,6 +311,8 @@ class K6Generator {
                     is SqlConnectionStep -> scanString(step.connectionUrl)
                     is SqlDisconnectionStep -> {}
                     is CustomActionStep -> step.parameters.values.forEach { scanString(it) }
+                    is TryStep -> { scanSteps(step.steps); scanSteps(step.catchSteps) }
+                    is SapStep -> step.parameters.values.forEach { scanString(it) }
                 }
             }
         }
@@ -329,12 +339,15 @@ class K6Generator {
                     (step.ifThenElse.elseContainer?.let { scan(it.steps) } ?: false)
                 is SwitchStep -> step.switch.cases.any { scan(it.steps) } ||
                     (step.switch.defaultCase?.let { scan(it.steps) } ?: false)
+                is TryStep -> scan(step.steps) || scan(step.catchSteps)
                 else -> false
             }
         }
         return scan(userPath.init?.steps ?: emptyList()) || scan(userPath.actions.steps) ||
             scan(userPath.end?.steps ?: emptyList())
     }
+
+    private fun hasHttpRequest(userPath: UserPath): Boolean = userPath.allSteps().any { it is RequestStep }
 
     /** Module-level last response + URL resolution of a NeoLoad redirect request (Location header). */
     private fun generateRedirectHelper(body: K6ScriptBuilder) {
@@ -438,6 +451,7 @@ class K6Generator {
                         step.switch.cases.forEach { scanSteps(it.steps) }
                         step.switch.defaultCase?.let { scanSteps(it.steps) }
                     }
+                    is TryStep -> { scanSteps(step.steps); scanSteps(step.catchSteps) }
                     else -> {}
                 }
             }
@@ -617,6 +631,14 @@ class K6Generator {
                 KafkaGenerator.generate(step, builder, context)
             }
 
+            is TryStep -> {
+                FlowControlGenerator.generateTry(step, builder, context, ::generateStep)
+            }
+
+            is SapStep -> {
+                SapGenerator.generate(step, builder, context)
+            }
+
             is SqlConnectionStep, is SqlStatementStep, is SqlDisconnectionStep -> {
                 SqlGenerator.generate(step, builder, context)
             }
@@ -699,6 +721,8 @@ data class GeneratedScript(
     val needsSql: Boolean = false,
     /** xk6-sql driver ids used by the script (postgres, mysql, ...). */
     val sqlDrivers: List<String> = emptyList(),
+    /** True if the script uses xk6-sapgui (SAP GUI for Windows). */
+    val needsSap: Boolean = false,
     /** NeoLoad element → K6 line ranges (only filled when generated with sourceMap = true). */
     val sourceMap: List<SourceNode> = emptyList(),
 )

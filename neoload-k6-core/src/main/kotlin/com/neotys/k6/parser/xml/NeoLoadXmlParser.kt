@@ -675,6 +675,18 @@ class NeoLoadXmlParser {
         }
 
         val normalizedType = actionType.trim().lowercase().replace(Regex("\\s+"), " ")
+        if (actionType.startsWith("Sap") && actionType.length > 3 && actionType[3].isUpperCase()) {
+            // SAP GUI advanced action (neotys-sap-gui-actions): converted with xk6-sapgui
+            return SapStep(
+                action = actionType.removePrefix("Sap"),
+                name = name.ifEmpty { actionType },
+                parameters = params.filterKeys { it !in encrypted },
+                encrypted = encrypted,
+                uid = el.getAttribute("uid").ifEmpty { null },
+                screenshot = getChildText(el, "screenshotFileDescription"),
+                recordedResponse = getChildText(el, "responsePageFileDescription"),
+            )
+        }
         return when {
             actionType == "KafkaSendAction" -> parseKafkaSendAction(name, params, ctx)
             normalizedType == "sql connection" || normalizedType == "sql connexion" -> parseSqlConnection(name, params, encrypted, ctx)
@@ -976,12 +988,19 @@ class NeoLoadXmlParser {
     }
 
     private fun parseTryAction(el: Element, uidIndex: Map<String, Element>, ctx: ParserContext): Step {
-        // Try/catch → just use the try part
-        val trySteps = parseInnerContainer(el, "try-container", uidIndex, ctx)
-        return TransactionStep(Transaction(
-            name = "try",
-            steps = trySteps,
-        ))
+        // Try…Catch: the catch steps run when a try step fails (catch-errors / catch-assertions)
+        fun own(tag: String): List<Step> {
+            var found: Element? = null
+            forEachChildElement(el, tag) { if (found == null) found = it }
+            return found?.let { resolveEmbeddedActions(it, uidIndex, ctx) } ?: emptyList()
+        }
+        return TryStep(
+            name = el.getAttribute("name").ifEmpty { null },
+            steps = own("try-container"),
+            catchSteps = own("catch-container"),
+            catchErrors = el.getAttribute("catch-errors") != "false",
+            catchAssertions = el.getAttribute("catch-assertions") == "true",
+        )
     }
 
     private fun parseDelayAction(el: Element): Step {

@@ -31,3 +31,7 @@ enum class UserSession {
         }
     }
 }
+
+/** Every step of the User Path (Init, Actions, End, nested containers included), in execution order. */
+fun UserPath.allSteps(): Sequence<Step> =
+    flattenSteps(init?.steps.orEmpty()) + flattenSteps(actions.steps) + flattenSteps(end?.steps.orEmpty())

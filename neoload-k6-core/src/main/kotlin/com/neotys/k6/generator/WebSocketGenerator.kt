@@ -34,6 +34,7 @@ object WebSocketGenerator {
                 is WhileStep -> scan(s.whileLoop.steps)
                 is IfStep -> scan(s.ifThenElse.then.steps) || (s.ifThenElse.elseContainer?.let { scan(it.steps) } ?: false)
                 is SwitchStep -> s.switch.cases.any { scan(it.steps) } || (s.switch.defaultCase?.let { scan(it.steps) } ?: false)
+                is TryStep -> scan(s.steps) || scan(s.catchSteps)
                 else -> false
             }
         }

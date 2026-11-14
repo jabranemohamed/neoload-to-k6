@@ -107,6 +107,8 @@ class K6CheckUserPathDialog extends JDialog {
     private List<Request> requests = Collections.emptyList();
     private final Map<SourceNode, Integer> reqIdOf = new IdentityHashMap<>();
     private final List<SourceNode> reqNodes = new ArrayList<>();
+    /** SAP GUI actions of the path ("sap" source-map nodes), trace ids SAP_TRACE_BASE + index. */
+    private final List<SourceNode> sapNodes = new ArrayList<>();
     private final Map<Integer, String> containerOf = new HashMap<>();
     private final Map<String, VariableCheck.Row> checkRows = new HashMap<>();
     private K6Validator.Result result;
@@ -291,7 +293,9 @@ class K6CheckUserPathDialog extends JDialog {
                     rebuildTree();
                     phaseLabel.setText(" ");
                     verdict.setForeground(MUTED);
-                    verdict.setText(reqs.size() + " requête(s) : cliquez « Lancer » pour vérifier le script k6");
+                    int sap = script == null ? 0 : countSap(script.getNodes());
+                    verdict.setText((sap > 0 ? (reqs.isEmpty() ? "" : reqs.size() + " requête(s) et ") + sap + " action(s) SAP GUI" : reqs.size() + " requête(s)")
+                            + " : cliquez « Lancer » pour vérifier le script k6");
                     showSelection();
                 });
             } catch (Throwable ex) {
@@ -305,6 +309,7 @@ class K6CheckUserPathDialog extends JDialog {
         root.removeAllChildren();
         reqIdOf.clear();
         reqNodes.clear();
+        sapNodes.clear();
         containerOf.clear();
         statusOf.clear();
         root.setUserObject(new TNode(userPath, null, 0, -1));
@@ -333,6 +338,12 @@ class K6CheckUserPathDialog extends JDialog {
             reqIdOf.put(n, reqNodes.size());
             containerOf.put(reqNodes.size(), container);
             reqNodes.add(n);
+        } else if ("sap".equals(n.getKind())) {
+            // SAP GUI actions: traced by nlSapTrace with ids SAP_TRACE_BASE + rank
+            int id = K6Validator.SAP_TRACE_BASE + sapNodes.size();
+            reqIdOf.put(n, id);
+            containerOf.put(id, container);
+            sapNodes.add(n);
         }
         for (SourceNode c : n.getChildren()) indexRequests(c, container);
     }
@@ -346,6 +357,12 @@ class K6CheckUserPathDialog extends JDialog {
     }
 
     private static String key(int id, int iteration) { return id + ":" + iteration; }
+
+    private static int countSap(List<SourceNode> nodes) {
+        int n = 0;
+        for (SourceNode s : nodes) n += ("sap".equals(s.getKind()) ? 1 : 0) + countSap(s.getChildren());
+        return n;
+    }
 
     private K6Validator.Trace traceOf(TNode n) {
         return n == null || n.reqId < 0 ? null : traceByKey.get(key(n.reqId, n.iteration));
@@ -452,6 +469,10 @@ class K6CheckUserPathDialog extends JDialog {
         long failed = r.getTraces().stream().filter(t -> !t.ok(options.compareRecorded)).count();
         int failedChecks = r.getFailedChecks();
         String seconds = String.format(Locale.ROOT, "%.1f s", r.getDurationMs() / 1000.0);
+        // SAP GUI actions are traced too: "action(s) SAP", or "élément(s)" when the path mixes HTTP and SAP
+        long sapTraces = r.getTraces().stream().filter(t -> isSap(t.getId())).count();
+        String unit = sapTraces == 0 ? "requête(s)" : sapTraces == r.getTraces().size() ? "action(s) SAP" : "élément(s)";
+        if (r.getLog().contains("sapgui[simulate]")) seconds += ", SAP GUI simulé : aucune action envoyée à SAP";
         if (!r.getLoads()) {
             verdict.setForeground(KO);
             verdict.setText("<html>✖ k6 ne peut pas charger le script : " + esc(String.valueOf(r.getError()))
@@ -459,14 +480,14 @@ class K6CheckUserPathDialog extends JDialog {
             tabs.setSelectedIndex(tabs.indexOfTab("Journal k6"));
         } else if (r.getTimedOut()) {
             verdict.setForeground(KO);
-            verdict.setText("✖ Interrompu après le délai maximal : " + played + " requête(s) jouée(s)");
+            verdict.setText("✖ Interrompu après le délai maximal : " + played + " " + unit + " jouée(s)");
         } else if (failed == 0 && failedChecks == 0 && r.getExitCode() == 0) {
             verdict.setForeground(OK);
-            verdict.setText("✔ Le parcours « " + name + " » est valide : " + played + " requête(s) conforme(s)"
+            verdict.setText("✔ Le parcours « " + name + " » est valide : " + played + " " + unit + " conforme(s)"
                     + (skipped > 0 ? ", " + skipped + " ignorée(s)" : "") + " (" + seconds + ")");
         } else {
             verdict.setForeground(KO);
-            verdict.setText("✖ " + failed + " requête(s) à revoir sur " + played
+            verdict.setText("✖ " + failed + " " + unit + " à revoir sur " + played
                     + (failedChecks > 0 ? ", " + failedChecks + " check(s) en échec" : "")
                     + (skipped > 0 ? " · " + skipped + " ignorée(s)" : "") + " (" + seconds + ")");
         }
@@ -718,11 +739,11 @@ class K6CheckUserPathDialog extends JDialog {
         } else if (t.getSkipped()) {
             h.append("<font color='#6e6e6e'><b>– Ignorée</b> : ressource statique non jouée (options).</font>");
         } else if (t.ok(options.compareRecorded)) {
-            h.append("<font color='#2e9650'><b>✔ Conforme à l'enregistrement</b></font>");
+            h.append("<font color='#2e9650'><b>" + (isSap(t.getId()) ? "✔ Action SAP jouée sans erreur" : "✔ Conforme à l'enregistrement") + "</b></font>");
         } else {
             h.append("<font color='#c62828'><b>✖ À revoir</b></font><ul style='margin-top:2px;color:#c62828'>");
             if (t.getError() != null) h.append("<li>Erreur k6 : ").append(esc(t.getError())).append("</li>");
-            if (!t.getStatusOk() || (!options.compareRecorded && t.getStatus() >= 400)) h.append("<li>Statut ").append(t.getStatus())
+            if (!isSap(t.getId()) && (!t.getStatusOk() || (!options.compareRecorded && t.getStatus() >= 400))) h.append("<li>Statut ").append(t.getStatus())
                     .append(t.getRecordedStatus() != null ? " alors que NeoLoad a enregistré " + t.getRecordedStatus() : "").append("</li>");
             for (K6Validator.TraceVar v : t.getVars()) if (!v.getFound()) h.append("<li>Variable ").append(esc(v.getName()))
                     .append(" non trouvée (valeur : ").append(esc(String.valueOf(v.getValue()))).append(")</li>");
@@ -730,7 +751,14 @@ class K6CheckUserPathDialog extends JDialog {
         }
         h.append("<table cellpadding='3'>");
         if (req != null) row(h, "Requête NeoLoad", esc(req.getMethod() + " " + req.getUrl()));
-        if (t != null && !t.getSkipped()) {
+        if (t != null && !t.getSkipped() && isSap(t.getId())) {
+            row(h, "Action SAP jouée", esc(t.getUrl()));
+            row(h, "Résultat", t.getError() == null ? "OK" : "<font color='#c62828'>" + esc(t.getError()) + "</font>");
+            t.getResponseHeaders().forEach((k, v) -> row(h, k, esc(v)));
+            if (!t.getResponseBody().isEmpty()) row(h, "Texte lu", esc(t.getResponseBody()));
+            row(h, "Durée", String.format(Locale.ROOT, "%.0f ms", t.getDurationMs()));
+            row(h, "Itération", t.getIteration() < 0 ? "End (teardown)" : "init".equals(containerOf.get(t.getId())) ? "Init (1re itération)" : String.valueOf(t.getIteration() + 1));
+        } else if (t != null && !t.getSkipped()) {
             row(h, "URL jouée", esc(t.getUrl()));
             row(h, "Statut k6 / enregistré", t.getStatus() + " / " + (t.getRecordedStatus() == null ? "—" : t.getRecordedStatus()));
             row(h, "Durée", String.format(Locale.ROOT, "%.0f ms", t.getDurationMs()));
@@ -812,12 +840,16 @@ class K6CheckUserPathDialog extends JDialog {
         return s == null ? "" : s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;");
     }
 
+    private static boolean isSap(int id) { return id >= K6Validator.SAP_TRACE_BASE; }
+
     private String methodOf(int id) {
+        if (isSap(id)) return "SAP";
         if (id >= 0 && id < requests.size()) return String.valueOf(requests.get(id).getMethod());
         return "";
     }
 
     private String nameOf(int id) {
+        if (isSap(id)) { int i = id - K6Validator.SAP_TRACE_BASE; return i < sapNodes.size() ? sapNodes.get(i).getName() : "#" + id; }
         if (id >= 0 && id < reqNodes.size()) return reqNodes.get(id).getName();
         if (id >= 0 && id < requests.size()) return requests.get(id).getUrl();
         return "#" + id;
@@ -871,11 +903,12 @@ class K6CheckUserPathDialog extends JDialog {
                 String color = s == Status.KO && !sel ? "#c62828" : s == Status.SKIPPED || s == Status.NOT_PLAYED ? "#8a8a8a" : null;
                 String suffix = s == Status.SKIPPED ? " <font color='#8a8a8a'>(ignorée)</font>" : "";
                 K6Validator.Trace tr = traceOf(n);
-                String status = tr != null && !tr.getSkipped() ? " <font color='" + (s == Status.KO ? "#c62828" : "#8a8a8a") + "'>" + tr.getStatus() + "</font>" : "";
+                String status = tr != null && !tr.getSkipped() ? " <font color='" + (s == Status.KO ? "#c62828" : "#8a8a8a") + "'>" + (isSap(tr.getId()) ? (tr.getError() == null ? "OK" : "erreur") : String.valueOf(tr.getStatus())) + "</font>" : "";
                 setText("<html>" + (color != null ? "<font color='" + color + "'>" : "")
                         + "<font color='#8a8a8a'>" + esc(method) + "</font> " + esc(n.label) + (color != null ? "</font>" : "")
                         + status + suffix + "</html>");
-                if (tr != null && !tr.getSkipped() && !tr.ok(options.compareRecorded)) setToolTipText("Statut " + tr.getStatus()
+                if (tr != null && !tr.getSkipped() && !tr.ok(options.compareRecorded) && isSap(tr.getId())) setToolTipText(tr.getError());
+                else if (tr != null && !tr.getSkipped() && !tr.ok(options.compareRecorded)) setToolTipText("Statut " + tr.getStatus()
                         + (tr.getRecordedStatus() != null ? " (enregistré : " + tr.getRecordedStatus() + ")" : ""));
             } else if (n.src != null && ("delay".equals(n.src.getKind()) || "thinktime".equals(n.src.getKind()))) {
                 setIcon(statusIcon(Status.NONE));
@@ -927,7 +960,7 @@ class K6CheckUserPathDialog extends JDialog {
                     return String.format(Locale.ROOT, "%02d:%02d.%03d", ms / 60000, (ms / 1000) % 60, ms % 1000);
                 }
                 case 2: return (t.getSkipped() ? methodOf(t.getId()) : t.getMethod()) + "  " + nameOf(t.getId());
-                case 3: return t.getSkipped() ? "ignorée" : String.valueOf(t.getStatus());
+                case 3: return t.getSkipped() ? "ignorée" : isSap(t.getId()) ? (t.getError() == null ? "OK" : "erreur") : String.valueOf(t.getStatus());
                 case 4: return t.getRecordedStatus() == null ? "" : String.valueOf(t.getRecordedStatus());
                 case 5: return t.getSkipped() ? "" : String.format(Locale.ROOT, "%.0f", t.getDurationMs());
                 default:

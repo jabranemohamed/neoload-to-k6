@@ -56,6 +56,23 @@ object FlowControlGenerator {
         }
     }
 
+    /**
+     * NeoLoad Try…Catch → try { } catch (e) { }. NeoLoad jumps to the catch steps when a try step is in
+     * error; in k6 that means an exception (SAP, Kafka, SQL calls, JavaScript): an HTTP status in error
+     * does not throw, as with `http.get`.
+     */
+    fun generateTry(step: TryStep, builder: K6ScriptBuilder, context: GeneratorContext, stepGenerator: (Step, K6ScriptBuilder, GeneratorContext) -> Unit) {
+        builder.comment("NeoLoad Try…Catch${step.name?.let { " '$it'" } ?: ""}" +
+            (if (step.catchAssertions) " (errors and failed assertions)" else " (errors)"))
+        builder.openBlock("try")
+        step.steps.forEachIndexed { i, s -> if (i > 0) builder.emptyLine(); stepGenerator(s, builder, context) }
+        builder.closeBlock()
+        builder.openBlock("catch (e)")
+        builder.line("console.error(`Try…Catch${step.name?.let { " " + it.replace("`", "'") } ?: ""}: \${e && e.message ? e.message : e} — catch steps played`);")
+        step.catchSteps.forEach { s -> builder.emptyLine(); stepGenerator(s, builder, context) }
+        builder.closeBlock()
+    }
+
     fun generateSwitch(switchBlock: SwitchBlock, builder: K6ScriptBuilder, context: GeneratorContext, stepGenerator: (Step, K6ScriptBuilder, GeneratorContext) -> Unit) {
         switchBlock.name?.let { builder.comment("Switch: $it") }
         val value = resolveOperand(switchBlock.value, context)

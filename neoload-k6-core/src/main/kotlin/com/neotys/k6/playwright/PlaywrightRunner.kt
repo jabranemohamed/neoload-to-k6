@@ -298,6 +298,7 @@ class PlaywrightRunner {
                 is WhileStep -> visit(s.whileLoop.steps, containers)
                 is IfStep -> { visit(s.ifThenElse.then.steps, containers); s.ifThenElse.elseContainer?.let { visit(it.steps, containers) } }
                 is SwitchStep -> { s.switch.cases.forEach { visit(it.steps, containers) }; s.switch.defaultCase?.let { visit(it.steps, containers) } }
+                is TryStep -> { visit(s.steps, containers); visit(s.catchSteps, containers) }
                 else -> {}
             }
         }

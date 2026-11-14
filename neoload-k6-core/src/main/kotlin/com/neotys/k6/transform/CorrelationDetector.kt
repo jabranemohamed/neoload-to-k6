@@ -73,6 +73,7 @@ class CorrelationDetector {
                     step.switch.cases.forEach { collectExtractors(it.steps, extractors) }
                     step.switch.defaultCase?.let { collectExtractors(it.steps, extractors) }
                 }
+                is TryStep -> { collectExtractors(step.steps, extractors); collectExtractors(step.catchSteps, extractors) }
                 else -> {}
             }
         }
@@ -114,6 +115,7 @@ class CorrelationDetector {
                     step.switch.cases.forEach { collectConsumers(it.steps, extractorNames, consumers) }
                     step.switch.defaultCase?.let { collectConsumers(it.steps, extractorNames, consumers) }
                 }
+                is TryStep -> { collectConsumers(step.steps, extractorNames, consumers); collectConsumers(step.catchSteps, extractorNames, consumers) }
                 else -> {}
             }
         }

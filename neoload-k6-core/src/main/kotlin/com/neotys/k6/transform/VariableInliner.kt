@@ -138,6 +138,7 @@ class VariableInliner(
                             step.switch.cases.forEach { scan(it.steps) }
                             step.switch.defaultCase?.let { scan(it.steps) }
                         }
+                        is TryStep -> { scan(step.steps); scan(step.catchSteps) }
                         else -> {}
                     }
                 }
@@ -153,6 +154,7 @@ class VariableInliner(
                 when (step) {
                     is RequestStep -> step.request.extractors.forEach { names.add(it.name) }
                     is JavaScriptStep -> names.addAll(step.definedVariables)
+                    is SapStep -> if (step.action == "Read") listOf("textVariable", "typeVariable").forEach { k -> step.parameters[k]?.takeIf { it.isNotBlank() }?.let { names.add(it) } }
                     is TransactionStep -> collectFromSteps(step.transaction.steps, names)
                     is LoopStep -> collectFromSteps(step.loop.steps, names)
                     is WhileStep -> collectFromSteps(step.whileLoop.steps, names)
@@ -164,6 +166,7 @@ class VariableInliner(
                         step.switch.cases.forEach { collectFromSteps(it.steps, names) }
                         step.switch.defaultCase?.let { collectFromSteps(it.steps, names) }
                     }
+                    is TryStep -> { collectFromSteps(step.steps, names); collectFromSteps(step.catchSteps, names) }
                     else -> {}
                 }
             }

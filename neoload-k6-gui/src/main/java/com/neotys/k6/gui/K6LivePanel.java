@@ -31,6 +31,8 @@ class K6LivePanel extends JPanel {
     static final Color KAFKA_GREEN = new Color(46, 150, 80);
     /** SQL tab / SQL configuration colour. */
     static final Color SQL_BLUE = new Color(30, 110, 200);
+    /** SAP GUI tab (xk6-sapgui) colour. */
+    static final Color SAP_PURPLE = new Color(110, 80, 200);
     /** Playwright tab: icon (two masks, green and red) and selection colour. */
     static final Color PW_GREEN = new Color(45, 160, 85);
     private static Icon pwIcon;
@@ -70,6 +72,9 @@ class K6LivePanel extends JPanel {
         SQL("K6 SQL", "Aperçu K6 · SQL", LiveConverter.Protocol.SQL,
                 "Parcours utilisateur exécutant du SQL (actions avancées SQL), convertis en xk6-sql",
                 "xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6-sql-driver-postgres@latest", SQL_BLUE),
+        SAP("K6 SAP", "Aperçu K6 · SAP GUI", LiveConverter.Protocol.SAP,
+                "Parcours utilisateur SAP GUI (actions avancées Sap*), convertis en xk6-sapgui (SAP GUI Scripting, Windows)",
+                com.neotys.k6.generator.SapGenerator.BUILD_COMMAND, SAP_PURPLE),
         PLAYWRIGHT("Playwright", "Aperçu Playwright", null,
                 "Scripts Playwright du parcours utilisateur : navigateur (actions déduites de l'enregistrement) ou API (requêtes rejouées)",
                 null, PW_GREEN);
@@ -94,7 +99,13 @@ class K6LivePanel extends JPanel {
         Icon icon() { return this == PLAYWRIGHT ? playwrightIcon() : NeoLoadGuiInjector.loadK6Icon(accent); }
 
         String protocolLabel() {
-            return protocol == null ? "" : protocol == LiveConverter.Protocol.KAFKA ? "Kafka" : "SQL";
+            if (protocol == null) return "";
+            switch (protocol) {
+                case KAFKA: return "Kafka";
+                case SQL: return "SQL";
+                case SAP: return "SAP GUI";
+                default: return protocol.name();
+            }
         }
     }
 
@@ -147,6 +158,12 @@ class K6LivePanel extends JPanel {
     private final JSplitPane codeSplit;
     private final javax.swing.Timer watchTimer;
     private final JTextField buildField = new JTextField();
+    /** SAP tab: actions of the displayed path (same order as the "sap" source-map nodes) and project folder. */
+    private volatile List<com.neotys.k6.model.SapStep> sapSteps = Collections.emptyList();
+    private volatile java.nio.file.Path sapRoot;
+    private final JLabel sapShot = new JLabel("", SwingConstants.CENTER);
+    private final JTextArea sapInfo = new JTextArea(3, 20);
+    private BufferedImage sapImage;
     private final JLabel buildLabel = new JLabel();
 
     K6LivePanel() {
@@ -302,11 +319,43 @@ class K6LivePanel extends JPanel {
             SourceNode node = nodeAt(e.getNewLeadSelectionPath());
             if (node != null) code.highlightLines(node.getStartLine(), node.getEndLine());
             else code.clearHighlight();
+            if (flavor == Flavor.SAP) showSapScreen(node);
         });
         ToolTipManager.sharedInstance().registerComponent(tree);
         treeScroll = new JScrollPane(tree);
         treeScroll.setBorder(BorderFactory.createEmptyBorder());
-        JPanel treePanel = titled("Structure NeoLoad", treeScroll);
+        JComponent treePanel = titled("Structure NeoLoad", treeScroll);
+        if (flavor == Flavor.SAP) {
+            // Screen recorded by NeoLoad for the selected SAP action (recorded-screenshots/sc_….jpg)
+            sapInfo.setEditable(false);
+            sapInfo.setLineWrap(true);
+            sapInfo.setWrapStyleWord(true);
+            sapInfo.setFont(sapInfo.getFont().deriveFont(11f));
+            sapInfo.setBackground(new Color(248, 246, 255));
+            sapInfo.setBorder(BorderFactory.createEmptyBorder(4, 8, 4, 8));
+            sapInfo.setText("Sélectionnez une action SAP pour voir l'écran enregistré par NeoLoad.");
+            sapShot.setVerticalAlignment(SwingConstants.TOP);
+            sapShot.setToolTipText("Écran SAP enregistré par NeoLoad pour cette action ; double-clic pour l'ouvrir");
+            sapShot.addComponentListener(new java.awt.event.ComponentAdapter() {
+                @Override public void componentResized(java.awt.event.ComponentEvent e) { scaleSapImage(); }
+            });
+            sapShot.addMouseListener(new java.awt.event.MouseAdapter() {
+                @Override public void mouseClicked(java.awt.event.MouseEvent e) {
+                    if (e.getClickCount() == 2 && sapShot.getClientProperty("file") instanceof File) {
+                        try { Desktop.getDesktop().open((File) sapShot.getClientProperty("file")); } catch (Exception ignored) { }
+                    }
+                }
+            });
+            JPanel shot = new JPanel(new BorderLayout());
+            shot.setBackground(Color.WHITE);
+            shot.add(sapShot, BorderLayout.CENTER);
+            shot.add(sapInfo, BorderLayout.SOUTH);
+            JSplitPane treeSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, treePanel, titled("Écran enregistré par NeoLoad", shot));
+            treeSplit.setResizeWeight(0.5);
+            treeSplit.setDividerLocation(0.5);
+            treeSplit.setBorder(BorderFactory.createEmptyBorder());
+            treePanel = treeSplit;
+        }
 
         // --- code + warnings
         code.setLineClickListener(this::selectNodeAtLine);
@@ -420,7 +469,8 @@ class K6LivePanel extends JPanel {
                                 ? "Aucun parcours utilisateur dans ce projet"
                                 : "Aucun parcours utilisateur n'utilise " + flavor.protocolLabel() + " dans ce projet ("
                                     + lp.getUserPathNames().size() + " parcours, aucune action "
-                                    + (flavor.protocol == LiveConverter.Protocol.KAFKA ? "KafkaSendAction" : "SQL Connection / SQL") + ")", true);
+                                    + (flavor.protocol == LiveConverter.Protocol.KAFKA ? "KafkaSendAction"
+                                        : flavor.protocol == LiveConverter.Protocol.SAP ? "SapConnect / SapSetText / SapPress…" : "SQL Connection / SQL") + ")", true);
                         showEmpty(lp.getGlobalWarnings());
                     } else {
                         convertSelected();
@@ -468,8 +518,12 @@ class K6LivePanel extends JPanel {
                     int sqlStatements = countKind(script.getNodes(), "sql");
                     StringBuilder counts = new StringBuilder();
                     if (requests > 0 || flavor.protocol == null) counts.append(requests).append(" requêtes");
+                    sapSteps = lp.sapStepsOf(name);
+                    sapRoot = lp.getProjectRoot();
                     if (kafka > 0) counts.append(counts.length() > 0 ? ", " : "").append(kafka).append(" messages Kafka");
                     if (sqlStatements > 0) counts.append(counts.length() > 0 ? ", " : "").append(sqlStatements).append(" requêtes SQL");
+                    int sapActions = countKind(script.getNodes(), "sap");
+                    if (sapActions > 0) counts.append(counts.length() > 0 ? ", " : "").append(sapActions).append(" actions SAP");
                     int errors = countErrors(script.getIssues());
                     if (script.getPlaywrightStats() != null) {
                         com.neotys.k6.playwright.PlaywrightGenerator.Stats st = script.getPlaywrightStats();
@@ -491,9 +545,10 @@ class K6LivePanel extends JPanel {
                             + "  ·  Cliquez un élément pour surligner son code K6 ; enregistrez le projet (⌘S) pour actualiser.", errors > 0);
                     updateBuildCommand(script);
                     refreshCheck(lp, script);
+                    boolean selectionAsked = !pendingSelection.isEmpty();
                     applyPendingSelection();
                     if (pendingLines != null) { int[] l = pendingLines; pendingLines = null; showCodeLines(l[0], l[1]); }
-                    if (pendingSelection.isEmpty() && flavor.protocol != null) selectFirstOfFlavor(script);
+                    else if (!selectionAsked && flavor.protocol != null) selectFirstOfFlavor(script);
                 });
             } catch (Throwable ex) {
                 NeoLoadK6Agent.log("K6 tab: conversion failed: " + ex + stackSummary(ex));
@@ -515,7 +570,7 @@ class K6LivePanel extends JPanel {
         return kind.equals("sql-config") || kind.equals("sql-connection-config") || kind.equals("sql-credentials")
                 || kind.equals("sql-open") || kind.equals("sql-helpers");
     }
-    static boolean isCredentials(String kind) { return kind.equals("kafka-credentials") || kind.equals("sql-credentials"); }
+    static boolean isCredentials(String kind) { return kind.equals("kafka-credentials") || kind.equals("sql-credentials") || kind.equals("sap-credentials"); }
 
     /**
      * Kafka configuration blocks are tinted green, SQL ones blue; credential lines
@@ -525,8 +580,8 @@ class K6LivePanel extends JPanel {
         List<JsCodeView.Region> out = new ArrayList<>();
         for (SourceNode n : nodes) {
             String kind = n.getKind();
-            if (kind.equals("kafka-config") || kind.equals("sql-config")) {
-                Color c = kind.startsWith("kafka") ? KAFKA_GREEN : SQL_BLUE;
+            if (kind.equals("kafka-config") || kind.equals("sql-config") || kind.equals("sap-config")) {
+                Color c = kind.startsWith("kafka") ? KAFKA_GREEN : kind.startsWith("sap") ? SAP_PURPLE : SQL_BLUE;
                 out.add(new JsCodeView.Region(n.getStartLine(), n.getEndLine(),
                         new Color(c.getRed(), c.getGreen(), c.getBlue(), 26), c, false,
                         n.getName() + " — " + (n.getDetail() == null ? "" : n.getDetail())));
@@ -566,7 +621,7 @@ class K6LivePanel extends JPanel {
 
     /** On the Kafka / SQL tabs, highlight the first element of that protocol when nothing else is selected. */
     private void selectFirstOfFlavor(LiveConverter.LiveScript script) {
-        String kind = flavor.protocol == LiveConverter.Protocol.KAFKA ? "kafka" : "sql";
+        String kind = flavor.protocol == LiveConverter.Protocol.KAFKA ? "kafka" : flavor.protocol == LiveConverter.Protocol.SAP ? "sap" : "sql";
         SourceNode first = findFirstKind(script.getNodes(), kind);
         if (first != null) selectSourceNode(first);
     }
@@ -838,6 +893,85 @@ class K6LivePanel extends JPanel {
     // Tree
     // =====================================================================
 
+    /** SAP tab: shows the screen NeoLoad recorded for the selected SAP action (and the text a SapRead got). */
+    private void showSapScreen(SourceNode node) {
+        sapImage = null;
+        sapShot.setIcon(null);
+        sapShot.setText("");
+        sapShot.putClientProperty("file", null);
+        com.neotys.k6.model.SapStep step = sapStepOf(node);
+        if (step == null) {
+            sapInfo.setText(node == null ? "Sélectionnez une action SAP pour voir l'écran enregistré par NeoLoad."
+                    : "« " + node.getName() + " » n'est pas une action SAP.");
+            return;
+        }
+        StringBuilder info = new StringBuilder("Sap").append(step.getAction()).append("  ").append(step.getObjectId() == null ? "" : step.getObjectId());
+        if (step.getObjectType() != null) info.append("  (").append(step.getObjectType()).append(")");
+        for (String enc : step.getEncrypted()) {
+            info.append("\n").append(enc).append(" : chiffré dans NeoLoad → ")
+                .append(com.neotys.k6.generator.SapGenerator.INSTANCE.secretEnv(step, enc)).append(" au lancement");
+        }
+        java.nio.file.Path root = sapRoot;
+        if (step.getRecordedResponse() != null && root != null) {
+            String text = recordedSapText(root.resolve(step.getRecordedResponse()));
+            if (text != null) info.append("\nLu à l'enregistrement : ").append(text);
+        }
+        File f = step.getScreenshot() == null || root == null ? null : root.resolve(step.getScreenshot()).toFile();
+        if (f != null && f.isFile()) {
+            try {
+                sapImage = javax.imageio.ImageIO.read(f);
+                sapShot.putClientProperty("file", f);
+                scaleSapImage();
+            } catch (Exception ex) {
+                sapShot.setText("Capture illisible : " + f.getName());
+            }
+        } else {
+            sapShot.setText(step.getScreenshot() == null ? "Pas de capture pour cette action" : "Capture introuvable : " + step.getScreenshot());
+        }
+        sapInfo.setText(info.toString());
+        sapInfo.setCaretPosition(0);
+    }
+
+    /** SAP step of a "sap" node: the i-th "sap" node of the source map is the i-th SAP action of the path. */
+    private com.neotys.k6.model.SapStep sapStepOf(SourceNode node) {
+        if (node == null || !"sap".equals(node.getKind()) || current == null) return null;
+        List<SourceNode> all = new ArrayList<>();
+        collectKind(current.getNodes(), "sap", all);
+        int i = all.indexOf(node);
+        List<com.neotys.k6.model.SapStep> steps = sapSteps;
+        return i >= 0 && i < steps.size() ? steps.get(i) : null;
+    }
+
+    private static void collectKind(List<SourceNode> nodes, String kind, List<SourceNode> out) {
+        for (SourceNode n : nodes) {
+            if (kind.equals(n.getKind())) out.add(n);
+            collectKind(n.getChildren(), kind, out);
+        }
+    }
+
+    /** Text of a recorded SapRead response: {@code <Message prettyType="Success">…</Message>} → "Success : …". */
+    static String recordedSapText(java.nio.file.Path file) {
+        try {
+            String xml = new String(Files.readAllBytes(file), java.nio.charset.StandardCharsets.UTF_8);
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("<Message(?:[^>]*?prettyType=\"([^\"]*)\")?[^>]*>([^<]*)</Message>").matcher(xml);
+            if (m.find()) return (m.group(1) == null ? "" : m.group(1) + " : ") + m.group(2).trim();
+            return xml.replaceAll("<[^>]+>", " ").replaceAll("\\s+", " ").trim();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void scaleSapImage() {
+        BufferedImage img = sapImage;
+        if (img == null) return;
+        int w = Math.max(80, sapShot.getWidth() - 8);
+        int h = Math.max(60, sapShot.getHeight() - 8);
+        double k = Math.min((double) w / img.getWidth(), (double) h / img.getHeight());
+        int sw = Math.max(1, (int) (img.getWidth() * k));
+        int sh = Math.max(1, (int) (img.getHeight() * k));
+        sapShot.setIcon(new ImageIcon(img.getScaledInstance(sw, sh, Image.SCALE_SMOOTH)));
+    }
+
     private void rebuildTree(List<SourceNode> nodes) {
         syncing = true;
         try {
@@ -898,6 +1032,7 @@ class K6LivePanel extends JPanel {
             syncing = false;
         }
         code.highlightLines(target.getStartLine(), target.getEndLine());
+        if (flavor == Flavor.SAP) showSapScreen(target);
     }
 
     private static DefaultMutableTreeNode findTreeNode(DefaultMutableTreeNode from, SourceNode target) {
@@ -973,7 +1108,8 @@ class K6LivePanel extends JPanel {
         for (String name : rest) {
             SourceNode m = findByName(level, name);
             if (m == null) m = findDeep(level, name);
-            if (m == null) break;
+            // NeoLoad levels without k6 node (the "Try" / "Catch" containers of a Try…Catch): skipped
+            if (m == null) continue;
             found = m;
             level = m.getChildren();
         }
@@ -1163,6 +1299,7 @@ class K6LivePanel extends JPanel {
 
         private static String iconKey(SourceNode n) {
             if ("request".equals(n.getKind())) return "request:" + NodeIcons.method(n);
+            if ("sap".equals(n.getKind())) return "sap:" + (n.getDetail() == null ? "" : n.getDetail().split(" ")[0]);
             return n.getKind();
         }
 
@@ -1215,7 +1352,12 @@ class K6LivePanel extends JPanel {
                 case "sql-disconnection": plug(g, new Color(200, 40, 40)); break;
                 case "kafka-config": gear(g, KAFKA_GREEN); break;
                 case "sql-config": gear(g, SQL_BLUE); break;
-                case "kafka-credentials": case "sql-credentials": key(g, CREDENTIALS_AMBER); break;
+                case "kafka-credentials": case "sql-credentials": case "sap-credentials": key(g, CREDENTIALS_AMBER); break;
+                case "try": badge(g, new Color(121, 85, 72), "{}"); break;
+                case "sap": sapIcon(g, n.getDetail()); break;
+                case "sap-config": gear(g, SAP_PURPLE); break;
+                case "sap-connection": plug(g, SAP_PURPLE); break;
+                case "sap-session": badge(g, SAP_PURPLE, "S"); break;
                 case "kafka-tls": lock(g, KAFKA_GREEN); break;
                 case "kafka-brokers": badge(g, KAFKA_GREEN, "B"); break;
                 case "kafka-registry": badge(g, KAFKA_GREEN, "R"); break;
@@ -1246,6 +1388,22 @@ class K6LivePanel extends JPanel {
                 case "PUT": case "PATCH": return new Color(30, 110, 200);
                 case "DELETE": return new Color(200, 40, 40);
                 default: return new Color(46, 150, 80);
+            }
+        }
+
+        /** SAP action: purple badge whose label depends on the action (detail "SapSetText wnd[0]/…"). */
+        private static void sapIcon(Graphics2D g, String detail) {
+            String a = detail == null ? "" : detail.split(" ")[0];
+            switch (a) {
+                case "SapConnect": plug(g, new Color(46, 150, 80)); return;
+                case "SapClose": case "SapCloseAllSessions": plug(g, new Color(200, 40, 40)); return;
+                case "SapSetText": badge(g, SAP_PURPLE, "Ab"); return;
+                case "SapPress": badge(g, SAP_PURPLE, "⏎"); return;
+                case "SapFocus": badge(g, new Color(150, 130, 220), "I"); return;
+                case "SapRead": badge(g, SAP_PURPLE, "R"); return;
+                case "SapSelect": case "SapUnselect": badge(g, SAP_PURPLE, "✓"); return;
+                case "SapDoubleClick": badge(g, SAP_PURPLE, "2x"); return;
+                default: badge(g, SAP_PURPLE, "S");
             }
         }
 

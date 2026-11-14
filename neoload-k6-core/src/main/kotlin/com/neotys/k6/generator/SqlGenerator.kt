@@ -73,6 +73,7 @@ object SqlGenerator {
                         step.switch.cases.forEach { scan(it.steps) }
                         step.switch.defaultCase?.let { scan(it.steps) }
                     }
+                    is TryStep -> { scan(step.steps); scan(step.catchSteps) }
                     else -> {}
                 }
             }

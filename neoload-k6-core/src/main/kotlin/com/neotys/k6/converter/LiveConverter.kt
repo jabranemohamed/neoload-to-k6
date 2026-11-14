@@ -55,12 +55,23 @@ class LiveConverter {
         fun protocolsOf(userPathName: String): Set<Protocol> =
             project.userPaths.find { it.name == userPathName }?.let { protocolsOf(it) } ?: emptySet()
 
+        /**
+         * SAP GUI actions of a User Path in generation order: element i is the i-th "sap" node of the
+         * source map (Init, Actions, End; try then catch, then then else…).
+         */
+        fun sapStepsOf(userPathName: String): List<SapStep> =
+            project.userPaths.find { it.name == userPathName }?.allSteps()?.filterIsInstance<SapStep>()?.toList() ?: emptyList()
+
+        /** Folder of the project (recorded-screenshots/, recorded-responses/…), even when [projectDir] is the .nlp file. */
+        val projectRoot: Path
+            get() = if (projectDir.extension.equals("nlp", ignoreCase = true)) projectDir.parent ?: projectDir else projectDir
+
         /** Names of the User Paths using [protocol], in project order. */
         fun userPathsUsing(protocol: Protocol): List<String> =
             project.userPaths.filter { protocol in protocolsOf(it) }.map { it.name }
     }
 
-    enum class Protocol { HTTP, KAFKA, SQL }
+    enum class Protocol { HTTP, KAFKA, SQL, SAP }
 
     /** The K6 script of one User Path plus the NeoLoad element → K6 lines mapping. */
 
@@ -188,6 +199,7 @@ class LiveConverter {
             if (hasRequest(userPath)) result.add(Protocol.HTTP)
             if (KafkaGenerator.usesKafka(userPath)) result.add(Protocol.KAFKA)
             if (SqlGenerator.usesSql(userPath)) result.add(Protocol.SQL)
+            if (com.neotys.k6.generator.SapGenerator.usesSap(userPath)) result.add(Protocol.SAP)
             return result
         }
 
@@ -200,6 +212,7 @@ class LiveConverter {
                     is WhileStep -> scan(step.whileLoop.steps)
                     is IfStep -> scan(step.ifThenElse.then.steps) || (step.ifThenElse.elseContainer?.let { scan(it.steps) } ?: false)
                     is SwitchStep -> step.switch.cases.any { scan(it.steps) } || (step.switch.defaultCase?.let { scan(it.steps) } ?: false)
+                    is TryStep -> scan(step.steps) || scan(step.catchSteps)
                     else -> false
                 }
             }

@@ -1,6 +1,6 @@
 # NeoLoad → k6
 
-Convertit un projet **NeoLoad** (parcours utilisateur, scénarios, actions Kafka et SQL) en scripts **k6**, et le montre **en direct dans l'interface NeoLoad** : des onglets « K6 » s'ajoutent aux vues Design et Runtime, l'arbre NeoLoad et le code k6 se répondent par surlignage, et chaque variable qui ne serait pas extraite est signalée en rouge.
+Convertit un projet **NeoLoad** (parcours utilisateur, scénarios, actions Kafka, SQL et SAP GUI) en scripts **k6**, et le montre **en direct dans l'interface NeoLoad** : des onglets « K6 » s'ajoutent aux vues Design et Runtime, l'arbre NeoLoad et le code k6 se répondent par surlignage, et chaque variable qui ne serait pas extraite est signalée en rouge.
 
 Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyseur de résultats NeoLoad par LLM** (Ollama en local ou Claude API).
 
@@ -16,6 +16,7 @@ Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyse
 - [Export en ligne de commande](#export-en-ligne-de-commande)
 - [Ce qui est converti](#ce-qui-est-converti)
 - [Kafka et SQL](#kafka-et-sql)
+- [SAP GUI](#sap-gui)
 - [Audit des variables et remarques en rouge](#audit-des-variables-et-remarques-en-rouge)
 - [Analyse des résultats avec un LLM](#analyse-des-résultats-avec-un-llm)
 - [Projet de démonstration](#projet-de-démonstration)
@@ -126,7 +127,7 @@ Le menu **Actions K6 ▾** de la barre des onglets K6 regroupe les actions suiva
 
 ## Onglet Playwright
 
-Un onglet **Playwright** suit « K6 SQL » : pour chaque parcours, l'arbre NeoLoad et le script Playwright (TypeScript)
+Un onglet **Playwright** suit « K6 SAP » : pour chaque parcours, l'arbre NeoLoad et le script Playwright (TypeScript)
 avec le même surlignage que l'onglet K6, en deux modes :
 
 - **API** : les requêtes enregistrées rejouées avec `request.fetch` (extracteurs, variables, redirections), aussi fidèle
@@ -215,6 +216,26 @@ xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6
 
 Les résultats d'une requête SQL sont exposés à la manière de NeoLoad : `${nom}`, `${nom_colonne}`, `${nom_colonne_2}`, `${nom_colonne_count}`.
 
+## SAP GUI
+
+Les actions avancées SAP GUI de NeoLoad (`SapConnect`, `SapSetText`, `SapPress`, `SapClick`, `SapSelect`, `SapRead`…)
+sont converties en appels de l'extension **xk6-sapgui** (dossier `xk6-sapgui/` du dépôt), qui pilote SAP GUI pour Windows
+par l'API SAP GUI Scripting, comme le générateur de charge SAP de NeoLoad. L'onglet **K6 SAP** de la vue Design montre
+l'arbre du parcours, le script k6 et, pour l'action sélectionnée, l'écran SAP enregistré par NeoLoad.
+
+```powershell
+# Windows, poste avec SAP GUI (scripting activé côté serveur et client) : binaire fourni dans dist/
+.\k6-sapgui.exe run --env SAP_PASSWORD=... scripts\mon-parcours.js
+
+# n'importe quel système : vérifier le déroulé du script sans SAP (actions écrites dans le journal)
+k6-sapgui run --env SAPGUI_MODE=simulate scripts/mon-parcours.js
+```
+
+Les valeurs chiffrées dans NeoLoad ne sont jamais copiées : `SAP_PASSWORD` pour les champs mot de passe,
+`SAP_<CHAMP>` pour les autres ; la chaîne de connexion SAP Logon se surcharge par `SAP_CONNECTION`. Le Try…Catch NeoLoad
+devient un `try { } catch (e) { }` (déconnexion SAP jouée quand une action échoue). Construction, variables et métriques
+(`sap_action_duration`, `sap_server_time`…) : voir [xk6-sapgui/README.md](xk6-sapgui/README.md).
+
 ## Audit des variables et remarques en rouge
 
 À chaque conversion, les références `${x}` sont vérifiées : variable du projet, extracteur d'une requête, variable posée par un script JS, résultat SQL. Une référence que rien ne définit dans le parcours, ou un extracteur sans expression exploitable, devient une **erreur** :
@@ -267,6 +288,7 @@ Le plugin lit un canal de debug (`~/.neotys/neoload-k6-cmd.request`) pour pilote
 
 - Kafka : seul l'envoi est converti ; le binaire xk6-kafka doit être construit à la main et le truststore JKS exporté en PEM.
 - SQL : `autoCommit=false` et `batchSize` n'ont pas d'équivalent ; Oracle et DB2 n'ont pas de driver xk6-sql officiel.
+- SAP GUI : Windows uniquement (SAP GUI installé, scripting autorisé) ; vérifié en simulation, pas encore contre un vrai SAP.
 - Les scripts JavaScript NeoLoad sont traduits mais à relire : le runtime k6 n'offre pas toutes les API de NeoLoad.
 - Les profils SLA ne sont pas lus au format natif.
 - Les onglets lisent le projet sur disque : les modifications non enregistrées n'apparaissent qu'après ⌘S.

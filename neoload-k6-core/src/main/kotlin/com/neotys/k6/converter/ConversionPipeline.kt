@@ -346,6 +346,7 @@ class ConversionPipeline {
                         step.switch.cases.forEach { countSteps(it.steps) }
                         step.switch.defaultCase?.let { countSteps(it.steps) }
                     }
+                    is TryStep -> { countSteps(step.steps); countSteps(step.catchSteps) }
                     else -> {}
                 }
             }

@@ -43,6 +43,12 @@ final class K6DesignTabInjector {
 
     private K6DesignTabInjector() {}
 
+    /** The Design panel of a flavor (K6, K6 Kafka, K6 SQL, K6 SAP, Playwright). */
+    static K6LivePanel panelOf(K6LivePanel.Flavor flavor) {
+        for (K6LivePanel p : panels) if (p.flavor == flavor) return p;
+        return panels.get(0);
+    }
+
     static void install(JFrame f) {
         frame = f;
         if (panel == null) {
@@ -50,6 +56,7 @@ final class K6DesignTabInjector {
             panels.add(panel);
             panels.add(new K6LivePanel(K6LivePanel.Flavor.KAFKA));
             panels.add(new K6LivePanel(K6LivePanel.Flavor.SQL));
+            panels.add(new K6LivePanel(K6LivePanel.Flavor.SAP));
             panels.add(new K6LivePanel(K6LivePanel.Flavor.PLAYWRIGHT));
         }
         tryInject();
@@ -477,7 +484,7 @@ final class K6DesignTabInjector {
 
     // =====================================================================
     // Debug channel (no UI automation needed): ~/.neotys/neoload-k6-cmd.request, one command per line:
-    //   tab | tab-kafka | tab-sql   select a K6 tab     tab-userpaths     back to User Paths
+    //   tab | tab-kafka | tab-sql | tab-sap   select a K6 tab     tab-userpaths     back to User Paths
     //   select A|B|C      select a node of NeoLoad's User Path tree by labels (e.g. MyPath|Actions|Tx|/login)
     //   k6select A|B      select a node of the displayed K6 panel's own tree (e.g. Configuration Kafka|Identifiants SASL)
     //   k6validate        open « Check User Path K6 »    k6check   open « Vérifier la conversion » of the displayed K6 panel
@@ -530,6 +537,8 @@ final class K6DesignTabInjector {
                     tabs.setSelectedComponent(panels.get(1));
                 } else if (c.equals("tab-sql") && tabs != null) {
                     tabs.setSelectedComponent(panels.get(2));
+                } else if (c.equals("tab-sap") && tabs != null) {
+                    tabs.setSelectedComponent(panelOf(K6LivePanel.Flavor.SAP));
                 } else if (c.equals("tab-userpaths") && tabs != null) {
                     tabs.setSelectedIndex(0);
                 } else if (c.startsWith("select ")) {
@@ -573,13 +582,13 @@ final class K6DesignTabInjector {
                     K6CompareDialog d = K6CompareDialog.current();
                     if (d != null) d.dispose();
                 } else if (c.equals("tab-playwright") && tabs != null) {
-                    tabs.setSelectedComponent(panels.get(3));
+                    tabs.setSelectedComponent(panelOf(K6LivePanel.Flavor.PLAYWRIGHT));
                 } else if (c.startsWith("pwmode ")) {
-                    panels.get(3).setPlaywrightModeFromDebug(c.substring(7).trim());
+                    panelOf(K6LivePanel.Flavor.PLAYWRIGHT).setPlaywrightModeFromDebug(c.substring(7).trim());
                 } else if (c.equals("pwvalidate")) {
-                    panels.get(3).openPlaywrightCheck();
+                    panelOf(K6LivePanel.Flavor.PLAYWRIGHT).openPlaywrightCheck();
                 } else if (c.equals("pwrun") || c.startsWith("pwtab ") || c.startsWith("pwrow ") || c.equals("pwclose")) {
-                    PlaywrightCheckDialog d = panels.get(3).playwrightDialog();
+                    PlaywrightCheckDialog d = panelOf(K6LivePanel.Flavor.PLAYWRIGHT).playwrightDialog();
                     if (d != null) {
                         if (c.equals("pwrun")) d.startRun();
                         else if (c.startsWith("pwtab ")) d.selectTab(c.substring(6).trim());
