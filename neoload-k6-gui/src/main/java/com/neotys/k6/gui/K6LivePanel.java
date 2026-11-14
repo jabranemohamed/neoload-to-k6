@@ -31,6 +31,28 @@ class K6LivePanel extends JPanel {
     static final Color KAFKA_GREEN = new Color(46, 150, 80);
     /** SQL tab / SQL configuration colour. */
     static final Color SQL_BLUE = new Color(30, 110, 200);
+    /** Playwright tab: icon (two masks, green and red) and selection colour. */
+    static final Color PW_GREEN = new Color(45, 160, 85);
+    private static Icon pwIcon;
+
+    static Icon playwrightIcon() {
+        if (pwIcon != null) return pwIcon;
+        BufferedImage img = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setColor(new Color(214, 68, 58));
+        g.fillOval(6, 2, 10, 11);
+        g.setColor(PW_GREEN);
+        g.fillOval(0, 4, 10, 11);
+        g.setColor(Color.WHITE);
+        g.fillOval(2, 7, 2, 2);
+        g.fillOval(6, 7, 2, 2);
+        g.fillOval(10, 5, 2, 2);
+        g.fillOval(13, 5, 2, 2);
+        g.dispose();
+        pwIcon = new ImageIcon(img);
+        return pwIcon;
+    }
     /** Credentials to provide at run time (never copied from NeoLoad). */
     static final Color CREDENTIALS_AMBER = new Color(214, 140, 0);
     /** Conversion errors: variable not extracted / not resolved. */
@@ -47,7 +69,10 @@ class K6LivePanel extends JPanel {
                 "CGO_ENABLED=1 xk6 build --with github.com/mostafa/xk6-kafka/v2@v2.1.0", KAFKA_GREEN),
         SQL("K6 SQL", "Aperçu K6 · SQL", LiveConverter.Protocol.SQL,
                 "Parcours utilisateur exécutant du SQL (actions avancées SQL), convertis en xk6-sql",
-                "xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6-sql-driver-postgres@latest", SQL_BLUE);
+                "xk6 build --with github.com/grafana/xk6-sql@latest --with github.com/grafana/xk6-sql-driver-postgres@latest", SQL_BLUE),
+        PLAYWRIGHT("Playwright", "Aperçu Playwright", null,
+                "Scripts Playwright du parcours utilisateur : navigateur (actions déduites de l'enregistrement) ou API (requêtes rejouées)",
+                null, PW_GREEN);
 
         final String tabTitle;
         final String title;
@@ -66,7 +91,7 @@ class K6LivePanel extends JPanel {
             this.accent = accent;
         }
 
-        Icon icon() { return NeoLoadGuiInjector.loadK6Icon(accent); }
+        Icon icon() { return this == PLAYWRIGHT ? playwrightIcon() : NeoLoadGuiInjector.loadK6Icon(accent); }
 
         String protocolLabel() {
             return protocol == null ? "" : protocol == LiveConverter.Protocol.KAFKA ? "Kafka" : "SQL";
@@ -102,6 +127,13 @@ class K6LivePanel extends JPanel {
     private int[] pendingLines;
     private final JMenuItem checkButton = new JMenuItem("Vérifier la conversion");
     private final JMenuItem compareItem = new JMenuItem("Compare validation NL vs K6…");
+    /** Playwright tab: generated script kind (remembered). */
+    private com.neotys.k6.playwright.PlaywrightMode pwMode = com.neotys.k6.playwright.PlaywrightMode.valueOf(
+            java.util.prefs.Preferences.userNodeForPackage(K6LivePanel.class).get("pw.mode", "BROWSER"));
+    private final JToggleButton pwBrowser = new JToggleButton("Navigateur");
+    private final JToggleButton pwApi = new JToggleButton("API");
+    private final JMenuItem pwValidate = new JMenuItem("Check User Path Playwright");
+    private PlaywrightCheckDialog pwDialog;
     private K6ConversionCheckDialog checkDialog;
     private final DefaultMutableTreeNode rootNode = new DefaultMutableTreeNode("root");
     private final DefaultTreeModel treeModel = new DefaultTreeModel(rootNode);
@@ -147,15 +179,48 @@ class K6LivePanel extends JPanel {
         refreshButton.setToolTipText("Recharger le projet depuis le disque et reconvertir");
         refreshButton.addActionListener(e -> reload(true));
         left.add(refreshButton);
-        exportButton.setToolTipText("Exporter ce parcours vers des fichiers K6 (scripts, helpers, README)");
-        exportButton.addActionListener(e -> NeoLoadGuiInjector.showExportDialog(selectedUserPath()));
+        boolean pw = flavor == Flavor.PLAYWRIGHT;
+        exportButton.setToolTipText(pw ? "Exporter un projet Playwright (package.json, playwright.config.ts, tests/, data/)"
+                : "Exporter ce parcours vers des fichiers K6 (scripts, helpers, README)");
+        exportButton.addActionListener(e -> { if (flavor == Flavor.PLAYWRIGHT) exportPlaywright(); else NeoLoadGuiInjector.showExportDialog(selectedUserPath()); });
         left.add(exportButton);
-        copyButton.setToolTipText("Copier le script K6 dans le presse-papiers");
+        copyButton.setToolTipText(pw ? "Copier le script Playwright dans le presse-papiers" : "Copier le script K6 dans le presse-papiers");
         copyButton.addActionListener(e -> copyScript());
         left.add(copyButton);
-        saveButton.setToolTipText("Enregistrer le script K6 affiché dans un fichier .js");
+        saveButton.setToolTipText(pw ? "Enregistrer le script Playwright affiché (.spec.ts)" : "Enregistrer le script K6 affiché dans un fichier .js");
         saveButton.addActionListener(e -> saveScript());
         left.add(saveButton);
+        if (pw) {
+            // mode: browser script (deduced actions) or API replay
+            ButtonGroup modes = new ButtonGroup();
+            modes.add(pwBrowser);
+            modes.add(pwApi);
+            pwBrowser.setToolTipText("Script navigateur : pages, liens et formulaires déduits de l'enregistrement, clics déduits du nom des transactions (à confirmer)");
+            pwApi.setToolTipText("Requêtes NeoLoad rejouées avec l'APIRequestContext de Playwright (comme le script k6)");
+            (pwMode == com.neotys.k6.playwright.PlaywrightMode.API ? pwApi : pwBrowser).setSelected(true);
+            pwBrowser.putClientProperty("JButton.buttonType", "segmented");
+            pwBrowser.putClientProperty("JButton.segmentPosition", "first");
+            pwApi.putClientProperty("JButton.buttonType", "segmented");
+            pwApi.putClientProperty("JButton.segmentPosition", "last");
+            pwBrowser.addActionListener(e -> setPlaywrightMode(com.neotys.k6.playwright.PlaywrightMode.BROWSER));
+            pwApi.addActionListener(e -> setPlaywrightMode(com.neotys.k6.playwright.PlaywrightMode.API));
+            left.add(pwBrowser);
+            left.add(pwApi);
+            pwValidate.setIcon(playwrightIcon());
+            pwValidate.setFont(pwValidate.getFont().deriveFont(Font.BOLD));
+            pwValidate.setToolTipText("Jouer le script Playwright du parcours (Chromium) : étapes, captures, réseau et couverture des requêtes NeoLoad");
+            pwValidate.addActionListener(e -> openPlaywrightCheck());
+            actionsMenu.add(pwValidate);
+            JMenuItem pwExport = new JMenuItem("Exporter le projet Playwright…");
+            pwExport.addActionListener(e -> exportPlaywright());
+            actionsMenu.add(pwExport);
+            actionsButton.setText("Actions Playwright ▾");
+            actionsButton.setIcon(flavor.icon());
+            actionsButton.setFont(actionsButton.getFont().deriveFont(Font.BOLD));
+            actionsButton.setToolTipText("Check User Path Playwright, export du projet Playwright");
+            actionsButton.addActionListener(e -> showActionsMenu());
+            left.add(actionsButton);
+        } else {
         // "Actions K6" menu: Check User Path K6, Vérifier la conversion, Créer le script k6 avec Claude
         validateButton.setIcon(NeoLoadGuiInjector.loadK6Icon(new Color(46, 150, 80)));
         validateButton.setFont(validateButton.getFont().deriveFont(Font.BOLD));
@@ -181,6 +246,7 @@ class K6LivePanel extends JPanel {
         actionsButton.setToolTipText("Check User Path K6, Vérifier la conversion, Créer le script k6 avec Claude");
         actionsButton.addActionListener(e -> showActionsMenu());
         left.add(actionsButton);
+        }
         toolbar.add(left, BorderLayout.WEST);
 
         JPanel statusRow = new JPanel(new BorderLayout(8, 0));
@@ -250,7 +316,7 @@ class K6LivePanel extends JPanel {
         warningsArea.setBackground(new Color(255, 250, 240));
         JScrollPane warnScroll = new JScrollPane(warningsArea); // the pane tracks the viewport width → lines wrap
         warnScroll.setBorder(BorderFactory.createEmptyBorder());
-        codeSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, titled("Script K6", code), titled("Avertissements de conversion", warnScroll));
+        codeSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, titled(flavor == Flavor.PLAYWRIGHT ? "Script Playwright" : "Script K6", code), titled("Avertissements de conversion", warnScroll));
         codeSplit.setResizeWeight(0.85);
         codeSplit.setOneTouchExpandable(true);
         codeSplit.setBorder(BorderFactory.createEmptyBorder());
@@ -380,7 +446,8 @@ class K6LivePanel extends JPanel {
         setStatus("Conversion de « " + name + " »…", false);
         new Thread(null, () -> {
             try {
-                LiveConverter.LiveScript script = converter.convert(lp, name, null);
+                LiveConverter.LiveScript script = flavor == Flavor.PLAYWRIGHT
+                        ? converter.convertPlaywright(lp, name, pwMode) : converter.convert(lp, name, null);
                 StyledDocument doc = JsCodeView.buildDocument(script.getContent());
                 SwingUtilities.invokeLater(() -> {
                     if (gen != generation) return;
@@ -404,6 +471,20 @@ class K6LivePanel extends JPanel {
                     if (kafka > 0) counts.append(counts.length() > 0 ? ", " : "").append(kafka).append(" messages Kafka");
                     if (sqlStatements > 0) counts.append(counts.length() > 0 ? ", " : "").append(sqlStatements).append(" requêtes SQL");
                     int errors = countErrors(script.getIssues());
+                    if (script.getPlaywrightStats() != null) {
+                        com.neotys.k6.playwright.PlaywrightGenerator.Stats st = script.getPlaywrightStats();
+                        setStatus(script.getFileName() + " — " + lines + " lignes, " + st.getRequests() + " requêtes NeoLoad"
+                                + (pwMode == com.neotys.k6.playwright.PlaywrightMode.API
+                                    ? " rejouées, " + st.getExtractors() + " extracteur(s)"
+                                    : " : " + st.getPages() + " page(s), " + st.getActions() + " action(s), " + st.getApiCalls() + " appel(s) API attendus, "
+                                      + (st.getStaticSkipped() + st.getAutomatic()) + " chargée(s) par le navigateur"
+                                      + (st.getToConfirm() == 0 ? "" : ", ⚠ " + st.getToConfirm() + " à confirmer"))
+                                + "  ·  Cliquez un élément pour surligner son code Playwright ; enregistrez le projet (⌘S) pour actualiser.",
+                                false);
+                        applyPendingSelection();
+                        if (pendingLines != null) { int[] l = pendingLines; pendingLines = null; showCodeLines(l[0], l[1]); }
+                        return;
+                    }
                     setStatus(script.getFileName() + " — " + lines + " lignes, " + counts
                             + (script.getWarnings().isEmpty() ? "" : ", " + script.getWarnings().size() + " avertissement(s)")
                             + (errors == 0 ? "" : ", " + errors + " ERREUR(S) : variable(s) non extraite(s) ou non résolue(s) — voir les éléments en rouge")
@@ -928,6 +1009,85 @@ class K6LivePanel extends JPanel {
     // =====================================================================
     // Actions
     // =====================================================================
+
+    // ---------------------------------------------------------------- Playwright
+
+    private void setPlaywrightMode(com.neotys.k6.playwright.PlaywrightMode mode) {
+        if (mode == pwMode) return;
+        pwMode = mode;
+        java.util.prefs.Preferences.userNodeForPackage(K6LivePanel.class).put("pw.mode", mode.name());
+        convertSelected();
+    }
+
+    /** Debug channel: pwmode api | browser. */
+    void setPlaywrightModeFromDebug(String mode) {
+        com.neotys.k6.playwright.PlaywrightMode m = mode.toLowerCase().startsWith("api")
+                ? com.neotys.k6.playwright.PlaywrightMode.API : com.neotys.k6.playwright.PlaywrightMode.BROWSER;
+        (m == com.neotys.k6.playwright.PlaywrightMode.API ? pwApi : pwBrowser).setSelected(true);
+        setPlaywrightMode(m);
+    }
+
+    com.neotys.k6.playwright.PlaywrightMode playwrightMode() { return pwMode; }
+
+    /** Opens (or brings back) the Check User Path Playwright window on the displayed User Path. */
+    void openPlaywrightCheck() {
+        if (loaded == null || selectedUserPath() == null) return;
+        if (pwDialog != null && pwDialog.isDisplayable()) {
+            pwDialog.setUserPath(selectedUserPath(), pwMode);
+            pwDialog.toFront();
+            return;
+        }
+        pwDialog = new PlaywrightCheckDialog(SwingUtilities.getWindowAncestor(this), new PlaywrightCheckDialog.Host() {
+            @Override public LiveConverter.LoadedProject project() { return loaded; }
+            @Override public LiveConverter.LiveScript script(String userPath, com.neotys.k6.playwright.PlaywrightMode mode) {
+                LiveConverter.LiveScript cur = current;
+                if (cur != null && cur.getUserPathName().equals(userPath) && mode == pwMode) return cur;
+                return converter.convertPlaywright(loaded, userPath, mode);
+            }
+            @Override public void showInTab(String userPath, com.neotys.k6.playwright.PlaywrightMode mode, int start, int end) {
+                if (mode == pwMode && userPath.equals(selectedUserPath()) && current != null && current.getUserPathName().equals(userPath)) {
+                    showCodeLines(start, end);
+                    return;
+                }
+                pendingLines = new int[]{start, end};
+                if (mode != pwMode) {
+                    (mode == com.neotys.k6.playwright.PlaywrightMode.API ? pwApi : pwBrowser).setSelected(true);
+                    pwMode = mode;
+                }
+                if (userPath.equals(selectedUserPath())) convertSelected(); else pathCombo.setSelectedItem(userPath);
+            }
+        }, selectedUserPath(), pwMode);
+        pwDialog.setVisible(true);
+    }
+
+    PlaywrightCheckDialog playwrightDialog() { return pwDialog != null && pwDialog.isDisplayable() ? pwDialog : null; }
+
+    private void exportPlaywright() {
+        LiveConverter.LoadedProject lp = loaded;
+        if (lp == null) return;
+        String one = selectedUserPath();
+        Object[] choices = one == null ? new Object[]{"Tous les parcours", "Annuler"} : new Object[]{"Ce parcours", "Tous les parcours", "Annuler"};
+        int c = JOptionPane.showOptionDialog(this, "Exporter un projet Playwright (modes navigateur et API) :", "Exporter vers Playwright",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, playwrightIcon(), choices, choices[0]);
+        if (c < 0 || choices[c].equals("Annuler")) return;
+        List<String> names = choices[c].equals("Ce parcours") ? Collections.singletonList(one) : lp.getUserPathNames();
+        JFileChooser fc = new JFileChooser(projectDir);
+        fc.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        fc.setDialogTitle("Dossier du projet Playwright");
+        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        java.nio.file.Path out = fc.getSelectedFile().toPath();
+        setStatus("Export Playwright en cours…", false);
+        new Thread(() -> {
+            try {
+                com.neotys.k6.playwright.PlaywrightRunner.Export e = new com.neotys.k6.playwright.PlaywrightRunner()
+                        .export(lp.getProjectDir(), lp.getProject(), names, out, java.util.EnumSet.allOf(com.neotys.k6.playwright.PlaywrightMode.class));
+                SwingUtilities.invokeLater(() -> setStatus("Projet Playwright exporté : " + e.getFiles().size() + " fichiers dans " + out
+                        + (e.getWarnings().isEmpty() ? "" : " (" + e.getWarnings().size() + " remarque(s))") + " — npm install puis npx playwright test", false));
+            } catch (Throwable ex) {
+                SwingUtilities.invokeLater(() -> setStatus("Export Playwright impossible : " + ex.getMessage(), true));
+            }
+        }, "Playwright-Export").start();
+    }
 
     private void copyScript() {
         if (current == null) return;

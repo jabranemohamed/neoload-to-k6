@@ -105,7 +105,7 @@ Deux nouvelles entrées apparaissent dans le menu **Outils** (ou **Tools**) :
 - **Exporter vers K6...**
 - **Analyser les résultats avec Claude...**
 
-et un onglet **K6** apparaît dans **Design**, après **Monitors & Connectors**.
+et les onglets **K6**, **K6 Kafka**, **K6 SQL** et **Playwright** apparaissent dans **Design**, après **Monitors & Connectors**.
 
 ### Vérification
 
@@ -319,6 +319,44 @@ affichés dans l'arbre et teintés en permanence dans le code (`JsCodeView.Regio
 (`kafka-credentials`, `sql-credentials`) en ambre avec une clé dans la gouttière, car leur valeur n'est jamais
 copiée depuis NeoLoad et doit être fournie par `__ENV` au lancement.
 
+#### Onglet « Playwright » (scripts Playwright des parcours)
+
+4ᵉ onglet de la vue Design, après « K6 SQL » : c'est le même panneau (`K6LivePanel.Flavor.PLAYWRIGHT`, icône deux
+masques), donc même arbre NeoLoad, même surlignage, même synchronisation avec la sélection NeoLoad et même rechargement
+à l'enregistrement ; le code vient de `playwright/PlaywrightGenerator.kt` (core) via `LiveConverter.convertPlaywright`.
+Les scripts importent `./nl-runtime` (`src/main/resources/playwright/nl-runtime.ts` : variables, extracteurs, actions
+déduites, journal réseau). Deux modes (boutons **Navigateur** / **API**, mémorisés `pw.mode`) :
+
+| Mode | Script | Fidélité |
+|---|---|---|
+| **API** (`*.api.spec.ts`) | requêtes NeoLoad rejouées avec `request.fetch` (`nlFetch`, sans redirection automatique, redirections `actionType="2"` par `Location`), extracteurs (`nlExtract` : JSONPath, regexp sur corps + en-têtes, gabarit `$1$`, décodeurs HTML/URL/JS), assertions, If/While/Switch/boucles, JS NeoLoad converti | exacte, comme le k6 ; vérifié sur SMK « CDT01 – Connexion » : SSO Okta complet, 64 / 64 requêtes (seuls écarts : CSS renommés en 404) |
+| **Navigateur** (`*.spec.ts`) | `page.goto` (1ʳᵉ page), clic sur le lien trouvé dans la page enregistrée précédente (`nlClickLink`), formulaire de la page enregistrée rempli et envoyé (`form.locator('[name=…]').fill`, `nlSubmit`), ressources statiques / redirections / iframes laissées au navigateur, appels API attendus (`nlExpectResponses`), pages sans lien = « ouvertes par l'application » (attendues) ; transaction métier sans action explicite : action déduite de son nom (« Cliquer sur X » → `nlClick(page,'X')`, « Saisir… » ou corps POST → `nlFill` des champs saisis par l'utilisateur, `nlSubmitActive`), sinon `nlTodo` | partielle : lignes « ⚠ à confirmer » ; sur SMK CDT01 – Navigation : 6 pages, 17 actions, 11 à confirmer |
+
+Règles du mode Navigateur : une requête est une page si `sec-fetch-dest: document` / `sec-fetch-mode: navigate` (ou HTML
+demandé et reçu ; sans en-têtes navigateur, la 1ʳᵉ requête GET qui ressemble à une page) ; `sec-fetch-dest: iframe` =
+chargée par la page ; les champs déduits excluent les valeurs techniques (jetons, `state`, `handle`, ids, URL, valeurs
+opaques ≥ 24 caractères, valeurs extraites) ; mots de passe jamais copiés (`process.env.NL_PASSWORD`). Une variable NeoLoad
+`X` se surcharge par `NL_X` (préfixe obligatoire : sans lui, une constante `User` lisait la variable système `USER`).
+`Extractor.from` n'est pas une source de recherche (c'est le type d'extracteur) : corps + en-têtes, comme le k6.
+
+**Actions Playwright ▾ → Check User Path Playwright** (`PlaywrightCheckDialog`, moteur `playwright/PlaywrightRunner.kt`) :
+le script est joué par `npx playwright test` (Chromium, 1 worker) dans un runtime partagé `~/.neotys/playwright-runtime`
+(`@playwright/test` et Chromium installés une fois ; `npm` trouvé dans le PATH, Homebrew, nvm, `C:\Program Files\nodejs`,
+shell de connexion). Env : `NL_NET_FILE` (chaque requête : méthode, URL, statut, ms, étape), `NL_SHOT_DIR` (capture à la
+fin de chaque étape en mode navigateur, associées aux étapes dans l'ordre), rapports JSON + HTML, trace. Fenêtre :
+étapes ✔/✖ (erreurs `expect.soft`), Détails (erreur, requêtes NeoLoad de l'étape ✔ / ⚠ autre statut / ✖ non faite),
+Capture, Réseau, **Couverture** (requêtes NeoLoad retrouvées dans le rejeu : méthode + chemin, requête ignorée),
+Code, Journal ; Ouvrir la trace (`playwright show-trace`), Rapport HTML, Dossier. Options (`pw.*`) : headed, think times,
+tours des Actions, délai, `--env` (`NL_PASSWORD`, `BASE_URL_*`, `NL_<VAR>`), chemin de npm. Une requête en échec réseau
+n'arrête pas le test (comme NeoLoad). **Exporter… / Exporter le projet Playwright…** : `package.json`,
+`playwright.config.ts`, `tests/*.spec.ts` + `*.api.spec.ts` + `nl-runtime.ts`, `data/`, README.
+
+Vérifié : tests de bout en bout (`PlaywrightGeneratorTest`, site local : lien, formulaire, redirection, API ; les deux
+modes joués avec le vrai Playwright), K6_Demo (API fidèle au projet : la connexion de la démo n'a pas de corps), SMK
+« CDT01 – Connexion » (API 64/64 ; navigateur : accueil, saisie de l'email, écran « GRDF Preprod » puis « 03- Environement »
+à compléter car son nom ne dit pas quoi cliquer). **Étape suivante possible** : compléter les actions « à confirmer » avec
+Claude (pages enregistrées + captures du rejeu), comme la corrélation k6.
+
 #### Onglet « K6 » de la vue Runtime (scénarios)
 
 La vue **Runtime** reçoit aussi un onglet **K6**, après **Runtime Users** (`K6RuntimeTabInjector`,
@@ -402,10 +440,12 @@ cupclose | rtclose                    # ferme la fenêtre Check User Path K6 / l
 aicorr CDT01 - Navigation_IA ; aimodel opus ; airun   # ouvre « Corrélation k6 avec Claude », règle le modèle, lance ; aistop arrête
 k6check                               # ouvre « Vérifier la conversion » dans le panneau K6 affiché
 k6menu                                # ouvre le menu « Actions K6 ▾ » (NeoLoad doit être au premier plan, sinon le menu se referme)
+tab-playwright ; pwmode api|browser   # onglet Playwright, mode du script
+pwvalidate ; pwrun ; pwrow 2 ; pwtab Capture ; pwclose   # « Check User Path Playwright » : ouvre, lance, étape, onglet, ferme
 cmpopen ; cmpset rounds=2 alt=true connect=false ; cmprun   # « Compare validation NL vs K6 » : ouvre, règle, lance
 cmptab Graphique | cmprow 1 | cmpclose                      # onglet, ligne du tableau, fermeture
 dumpwin [filtre]                      # arbre Swing de toutes les fenêtres (+ modèles de tables/arbres) → ~/.neotys/neoload-k6-dump.txt
-nlclick <texte ou infobulle>          # clique un bouton NeoLoad (ex. nlclick Check a User Path, nlclick Start checking)
+nlclick <texte ou infobulle>          # clique un bouton NeoLoad (ex. nlclick Check a User Path ; nlclick =Open = texte exact)
 nlrow checkTable 4                    # sélectionne une ligne d'une table NeoLoad et écrit ses objets (réflexion) dans le journal
 nlwatch Check                         # journalise (avec la pile) la fermeture d'une fenêtre NeoLoad
 view-design | view-runtime            # clique Design / Runtime dans la navigation principale
@@ -677,6 +717,7 @@ neoload-k6-core/src/main/kotlin/com/neotys/k6/
 ├── transform/      # Résolution serveurs, variables, corrélations
 ├── generator/      # Génération code K6 (RequestGenerator, ExtractorGenerator, SourceMap, etc.)
 ├── converter/      # Pipeline de conversion + rapport ; LiveConverter (conversion en mémoire + source map)
+├── playwright/     # PlaywrightGenerator (modes API / navigateur), PlaywrightRunner (export, rejeu, couverture)
 └── output/         # Écriture fichiers (scripts, helpers, README, data/)
 
 neoload-k6-gui/src/main/java/com/neotys/k6/gui/
@@ -697,6 +738,7 @@ neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 ├── K6CompareDialog.java        # « Compare validation NL vs K6 » : tours, appariement, écarts, graphique, statuts
 ├── NeoLoadCheckDriver.java     # pilote le Check User Path de NeoLoad et lit ses CheckEntry
 ├── SwingProbe.java             # inspection des fenêtres NeoLoad (dumpwin, nlclick, nlrow, nlwatch)
+├── PlaywrightCheckDialog.java  # « Check User Path Playwright » : étapes, captures, réseau, couverture, trace
 └── JsCodeView.java             # Vue code JS (coloration, numéros de ligne, surlignage de plage)
 
 neoload-results-analyzer/src/main/java/com/neotys/k6/analyzer/
@@ -715,9 +757,9 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 62 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
+# 67 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
-# comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS)
+# comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel)
 ```
 
 ### Ajouter un nouveau type d'extracteur

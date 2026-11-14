@@ -50,6 +50,7 @@ final class K6DesignTabInjector {
             panels.add(panel);
             panels.add(new K6LivePanel(K6LivePanel.Flavor.KAFKA));
             panels.add(new K6LivePanel(K6LivePanel.Flavor.SQL));
+            panels.add(new K6LivePanel(K6LivePanel.Flavor.PLAYWRIGHT));
         }
         tryInject();
         hookTrees();
@@ -571,6 +572,20 @@ final class K6DesignTabInjector {
                 } else if (c.equals("cmpclose")) {
                     K6CompareDialog d = K6CompareDialog.current();
                     if (d != null) d.dispose();
+                } else if (c.equals("tab-playwright") && tabs != null) {
+                    tabs.setSelectedComponent(panels.get(3));
+                } else if (c.startsWith("pwmode ")) {
+                    panels.get(3).setPlaywrightModeFromDebug(c.substring(7).trim());
+                } else if (c.equals("pwvalidate")) {
+                    panels.get(3).openPlaywrightCheck();
+                } else if (c.equals("pwrun") || c.startsWith("pwtab ") || c.startsWith("pwrow ") || c.equals("pwclose")) {
+                    PlaywrightCheckDialog d = panels.get(3).playwrightDialog();
+                    if (d != null) {
+                        if (c.equals("pwrun")) d.startRun();
+                        else if (c.startsWith("pwtab ")) d.selectTab(c.substring(6).trim());
+                        else if (c.startsWith("pwrow ")) d.selectStep(Integer.parseInt(c.substring(6).trim()));
+                        else d.dispose();
+                    }
                 } else if (c.equals("k6menu")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.showActionsMenu();

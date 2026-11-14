@@ -256,6 +256,7 @@ final class SwingProbe {
     }
 
     private static boolean matches(AbstractButton b, String t) {
+        if (t.startsWith("=")) return b.getText() != null && b.getText().trim().equalsIgnoreCase(t.substring(1).trim());
         return (b.getText() != null && b.getText().toLowerCase().contains(t))
                 || (b.getToolTipText() != null && b.getToolTipText().toLowerCase().contains(t))
                 || (b.getActionCommand() != null && b.getActionCommand().toLowerCase().contains(t));

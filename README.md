@@ -12,6 +12,7 @@ Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyse
 - [Installation](#installation)
   - [Installation sous Windows](#installation-sous-windows)
 - [Onglets K6 dans NeoLoad](#onglets-k6-dans-neoload)
+- [Onglet Playwright](#onglet-playwright)
 - [Export en ligne de commande](#export-en-ligne-de-commande)
 - [Ce qui est converti](#ce-qui-est-converti)
 - [Kafka et SQL](#kafka-et-sql)
@@ -122,6 +123,22 @@ Le menu **Actions K6 ▾** de la barre des onglets K6 regroupe les actions suiva
 - L'arbre de gauche reprend Init / Actions / End, transactions, pages, requêtes, délais, boucles, conditions, scripts JS, actions Kafka et SQL, avec les numéros de lignes k6 ; cliquer dans le code sélectionne l'élément correspondant.
 - La zone « Avertissements de conversion » ne montre que ce qui concerne le parcours affiché.
 - Dans Runtime, sélectionner un scénario ou une population dans NeoLoad sélectionne le bloc k6 correspondant ; chaque population est teintée dans le code, et le panneau « Explication k6 » décrit le concept surligné (executor, stages, durée, délais, exec, teardown…) avec des liens vers la documentation k6.
+
+## Onglet Playwright
+
+Un onglet **Playwright** suit « K6 SQL » : pour chaque parcours, l'arbre NeoLoad et le script Playwright (TypeScript)
+avec le même surlignage que l'onglet K6, en deux modes :
+
+- **API** : les requêtes enregistrées rejouées avec `request.fetch` (extracteurs, variables, redirections), aussi fidèle
+  que le script k6 ;
+- **Navigateur** : un vrai script d'interface déduit de l'enregistrement (pages, liens et formulaires trouvés dans les
+  pages enregistrées, appels API attendus, clics déduits du nom des transactions marqués « ⚠ à confirmer »).
+
+**Actions Playwright ▾ → Check User Path Playwright** joue le script avec Chromium (`npx playwright test` ; Node.js requis,
+`@playwright/test` et Chromium sont installés une fois dans `~/.neotys/playwright-runtime`) : étapes ✔/✖, capture par
+étape, réseau, **couverture** des requêtes NeoLoad retrouvées pendant le rejeu, trace et rapport HTML Playwright.
+**Exporter…** écrit un projet Playwright complet (`package.json`, `playwright.config.ts`, `tests/`, `data/`). Les mots
+de passe ne sont jamais copiés (`NL_PASSWORD`) ; une variable NeoLoad `X` se surcharge par `NL_X`.
 
 ## Export en ligne de commande
 

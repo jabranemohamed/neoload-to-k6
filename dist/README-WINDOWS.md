@@ -4,7 +4,7 @@ JAR compilés avec le JDK 21 (bytecode Java 21, NeoLoad 2025.3 / 2026.x). Ils so
 
 | Fichier | Rôle |
 |---|---|
-| `neoload-k6-gui.jar` | Plugin NeoLoad (Java Agent) : menus Outils, onglets K6 dans Design / Runtime / Results |
+| `neoload-k6-gui.jar` | Plugin NeoLoad (Java Agent) : menus Outils, onglets K6 et Playwright dans Design, K6 dans Runtime / Results |
 | `neoload-k6-cli.jar` | Conversion en ligne de commande, sans NeoLoad ouvert |
 | `neoload-k6-action.jar` | Custom Action pour la palette NeoLoad (optionnel) |
 
@@ -56,6 +56,16 @@ variables `--env` des options si les cibles en ont besoin.
   `sh` soit disponible, ce dont Claude Code a de toute façon besoin sous Windows.
 - Les données envoyées à Claude sont celles du dossier de travail (requêtes et réponses enregistrées, secrets
   masqués par défaut) : vérifier qu'elles sont autorisées.
+
+## 3 bis. Playwright (onglet Playwright, « Check User Path Playwright »)
+
+- Installer Node.js LTS : `winget install OpenJS.NodeJS.LTS` (npm est cherché dans le PATH et
+  `C:\Program Files\nodejs\npm.cmd`, sinon l'indiquer dans les options de la fenêtre).
+- Au premier lancement, `@playwright/test` et Chromium (environ 300 Mo) sont installés dans
+  `%USERPROFILE%\.neotys\playwright-runtime`. Derrière le proxy d'entreprise : `npm config set proxy http://…` et
+  `npm config set https-proxy http://…`, et `HTTPS_PROXY` pour le téléchargement de Chromium.
+- Mot de passe des champs « mot de passe » du mode navigateur : `NL_PASSWORD=…` dans les variables d'environnement des
+  options (jamais copié depuis NeoLoad).
 
 ## 4. CLI
 
