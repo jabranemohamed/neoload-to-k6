@@ -78,6 +78,10 @@ class K6Generator {
         val kafkaSteps = KafkaGenerator.collectKafkaSteps(userPath)
         KafkaGenerator.generateDeclarations(kafkaSteps, body, context)
 
+        // WebSocket channels and messages (k6/websockets)
+        val usesWebSocket = WebSocketGenerator.usesWebSocket(userPath)
+        if (usesWebSocket) WebSocketGenerator.generateHelpers(body, context)
+
         // NeoLoad redirect requests (actionType 2) take their URL from the previous response
         if (context.trackLastResponse) generateRedirectHelper(body)
         if (context.validationTags) generateTraceHelper(body)
@@ -129,6 +133,7 @@ class K6Generator {
         }
 
         generateSteps(userPath.actions.steps, body, context)
+        if (usesWebSocket) body.line("nlWsCloseAll(); // WebSocket channels: queued messages sent, then closed (end of the iteration)")
 
         // User Path level assertions
         if (userPath.assertions.isNotEmpty()) {
@@ -154,6 +159,7 @@ class K6Generator {
             if (endSteps.isNotEmpty()) {
                 body.line("let ctx = {};")
                 generateSteps(endSteps, body, context)
+                if (usesWebSocket) body.line("nlWsCloseAll();")
             }
             if (kafkaSteps.isNotEmpty()) {
                 if (endSteps.isNotEmpty()) body.emptyLine()
@@ -615,7 +621,7 @@ class K6Generator {
                 SqlGenerator.generate(step, builder, context)
             }
 
-            is CustomActionStep -> {
+            is CustomActionStep -> if (WebSocketGenerator.isWebSocket(step)) WebSocketGenerator.generate(step, builder, context) else {
                 builder.comment("WARNING: Custom action '${step.type}' — not convertible to K6")
                 builder.comment("Type: ${step.type}")
                 if (step.parameters.isNotEmpty()) {

@@ -29,6 +29,9 @@ class ServerResolver(private val servers: List<Server>) {
      */
     fun getServer(request: Request): Server? = request.server?.let { serverMap[it] }
 
+    /** Server declared under [name] (uid), if any. */
+    fun serverNamed(name: String?): Server? = name?.let { serverMap[it] }
+
     /**
      * Returns all unique servers referenced by the requests.
      * Used to generate BASE_URL constants in K6.

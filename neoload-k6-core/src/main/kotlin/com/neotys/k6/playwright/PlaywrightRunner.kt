@@ -28,9 +28,14 @@ class PlaywrightRunner {
         val thinkTimes: Boolean = false,
         /** Extra environment (BASE_URL_*, NL_PASSWORD, NL_ROW…). */
         val env: Map<String, String> = emptyMap(),
-        val timeoutSeconds: Long = 600,
+        /** Whole test limit (NL_TIMEOUT_MS): long enough for several waits of [waitSeconds]. */
+        val timeoutSeconds: Long = DEFAULT_TIMEOUT_SECONDS,
         val runtimeDir: Path = defaultRuntimeDir(),
         val npm: String? = null,
+        /** API mode: static resources not replayed, by extension (".css"…), like the Check User Path K6. */
+        val skipExtensions: Set<String> = emptySet(),
+        /** Browser mode: max wait for an awaited request, an element or a navigation (NL_WAIT_MS). */
+        val waitSeconds: Long = DEFAULT_WAIT_SECONDS,
     )
 
     data class PwStep(val title: String, val failed: Boolean, val durationMs: Long, val error: String?, val children: List<PwStep>, var shot: Path? = null)
@@ -47,11 +52,14 @@ class PlaywrightRunner {
         val recordedStatus: Int?,
         val found: NetEntry?,
     ) {
-        /** The request was made during the replay. */
+        /** Static resource not replayed (API mode, options). */
+        val skipped: Boolean get() = found?.status == -1
+        /** The request was made during the replay (or deliberately ignored). */
         val ok: Boolean get() = found != null
-        /** Made, with the recorded status (or two statuses < 400). */
+        /** Made, with the recorded status (or two statuses < 400); ignored resources count as fine. */
         val statusOk: Boolean get() {
             val s = found?.status ?: return false
+            if (s == -1) return true
             val rec = recordedStatus ?: return s in 1..399
             return s == rec || (s in 1..399 && rec < 400)
         }
@@ -164,6 +172,8 @@ class PlaywrightRunner {
         env["NL_OUTPUT_DIR"] = work.resolve("test-results").toString()
         env["NL_TIMEOUT_MS"] = (options.timeoutSeconds * 1000).toString()
         env["NL_ITERATIONS"] = options.iterations.toString()
+        env["NL_WAIT_MS"] = (options.waitSeconds * 1000).toString()
+        if (options.skipExtensions.isNotEmpty()) env["NL_SKIP_EXT"] = options.skipExtensions.joinToString(",")
         if (options.thinkTimes) env["NL_THINK"] = "1"
         if (options.headed) env["NL_HEADED"] = "1"
         env["FORCE_COLOR"] = "0"
@@ -318,6 +328,10 @@ class PlaywrightRunner {
 
     companion object {
         const val PLAYWRIGHT_VERSION = "^1.56.0"
+        /** Default wait of the browser mode (NL_WAIT_MS): 10 minutes. */
+        const val DEFAULT_WAIT_SECONDS = 600L
+        /** Default limit of a whole test (NL_TIMEOUT_MS): 4 hours, several 10-minute waits fit in it. */
+        const val DEFAULT_TIMEOUT_SECONDS = 14_400L
 
         @JvmStatic
         fun defaultRuntimeDir(): Path = Paths.get(System.getProperty("user.home"), ".neotys", "playwright-runtime")
@@ -336,11 +350,12 @@ class PlaywrightRunner {
         fun config() = """
             import { defineConfig, devices } from '@playwright/test';
 
-            // Generated from NeoLoad. Environment: BASE_URL_* (servers), NL_ITERATIONS, NL_THINK=1, NL_PASSWORD, NL_HEADED=1.
+            // Generated from NeoLoad. Environment: BASE_URL_* (servers), NL_ITERATIONS, NL_THINK=1, NL_PASSWORD, NL_HEADED=1,
+            // NL_WAIT_MS (browser mode wait, default 600000 = 10 min), NL_TIMEOUT_MS (whole test, default 4 h).
             export default defineConfig({
               testDir: './tests',
               workers: 1,
-              timeout: Number(process.env.NL_TIMEOUT_MS ?? 600000),
+              timeout: Number(process.env.NL_TIMEOUT_MS ?? 14400000),  // whole test (4 h); NL_WAIT_MS = each wait (10 min)
               outputDir: process.env.NL_OUTPUT_DIR ?? 'test-results',
               reporter: [
                 ['list'],
@@ -375,7 +390,9 @@ class PlaywrightRunner {
             ```
 
             Variables : `BASE_URL_*` (serveurs), `NL_<VARIABLE>` (valeur d'une variable NeoLoad), `NL_ITERATIONS` (tours des Actions), `NL_THINK=1` (think times),
-            `NL_PASSWORD` (champs mot de passe, jamais copiés), `NL_ROW` (ligne des variables fichier), `NL_HEADED=1`.
+            `NL_PASSWORD` (champs mot de passe, jamais copiés), `NL_ROW` (ligne des variables fichier), `NL_HEADED=1`,
+            `NL_WAIT_MS` (mode navigateur : attente maximale d'une requête attendue, d'un élément ou d'une navigation ;
+            600000 = 10 min par défaut), `NL_TIMEOUT_MS` (durée maximale du test, 4 h par défaut).
         """.trimIndent() + "\n"
 
         private val windows = System.getProperty("os.name").lowercase().contains("win")

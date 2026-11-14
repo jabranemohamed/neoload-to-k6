@@ -179,12 +179,14 @@ class PlaywrightGeneratorTest {
             assertThat(api.covered to api.coverage.size).withFailMessage(info(api)).isEqualTo(8 to 8)
             assertThat(api.steps.map { it.title }).contains("Actions")
 
-            val ui = runner.validate(lp.projectDir, lp.project, "P", PlaywrightRunner.Options(PlaywrightMode.BROWSER, env = mapOf("NL_PASSWORD" to "x")))
+            val ui = runner.validate(lp.projectDir, lp.project, "P", PlaywrightRunner.Options(PlaywrightMode.BROWSER, env = mapOf("NL_PASSWORD" to "x"), waitSeconds = 4))
             // /api/check is never made by the page (only by the recorded scenario): reported, the rest is played
             assertThat(ui.passed).withFailMessage(info(ui)).isFalse()
             assertThat(ui.error).contains("Requêtes NeoLoad non observées").contains("api\\/check")
             assertThat(ui.coverage.filter { !it.ok }.map { it.path }).withFailMessage(info(ui)).containsExactly("/api/check")
             assertThat(ui.network.filter { it.url.endsWith("/api/orders") }).withFailMessage(info(ui)).allMatch { it.status == 200 && it.ms >= 0 }
+            // NL_WAIT_MS: the missing request is awaited 4 s, not the default 10 minutes
+            assertThat(ui.durationMs).isLessThan(120_000)
             val actions = ui.steps.single { it.title == "Actions" }
             assertThat(actions.children.map { it.title to it.failed }).withFailMessage(info(ui))
                 .containsExactly("01 Accueil" to false, "02 Connexion" to true, "03_Cliquer sur Commandes" to false)

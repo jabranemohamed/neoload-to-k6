@@ -578,7 +578,7 @@ class NeoLoadXmlParser {
                 parseCustomAction(el, ctx)
             }
 
-            // WebSocket (push) actions: kept in the tree as non-converted elements so they are visible
+            // WebSocket actions: channel (connection) and message (send on a channel) → k6/websockets (WebSocketGenerator)
             "websocket-channel-action", "websocket-action", "push-message" -> {
                 val type = when (el.tagName) {
                     "websocket-channel-action" -> "WebSocket channel"
@@ -586,16 +586,22 @@ class NeoLoadXmlParser {
                     else -> "WebSocket push message"
                 }
                 val params = linkedMapOf<String, String>()
+                el.getAttribute("uid").takeIf { it.isNotEmpty() }?.let { params["uid"] = it }
                 el.getAttribute("path").takeIf { it.isNotEmpty() }?.let { params["path"] = it }
+                el.getAttribute("websocket-body-type").takeIf { it.isNotEmpty() }?.let { params["bodyType"] = it }
+                val headers = mutableListOf<String>()
+                forEachChildElement(el, "header") { h -> headers += h.getAttribute("name") + ": " + h.getAttribute("value") }
+                if (headers.isNotEmpty()) params["headers"] = headers.joinToString("\n")
                 el.getAttribute("serverUid").takeIf { it.isNotEmpty() }?.let { params["server"] = it }
                 el.getAttribute("websocket-channel-uid").takeIf { it.isNotEmpty() }?.let { params["channel"] = it }
                 el.getAttribute("synchronous-type").takeIf { it.isNotEmpty() }?.let { params["mode"] = it }
                 getChildText(el, "binaryPostContentBase64")?.let { b64 ->
-                    runCatching { String(java.util.Base64.getMimeDecoder().decode(b64), Charsets.UTF_8) }.getOrNull()
-                        ?.let { params["body"] = it.take(300) }
+                    runCatching { String(java.util.Base64.getMimeDecoder().decode(b64.trim()), Charsets.UTF_8) }.getOrNull()
+                        ?.let { params["body"] = it }
                 }
                 forEachChildElement(el, "variable-extractor") { ex -> params["extracts"] = (params["extracts"]?.let { "$it, " } ?: "") + ex.getAttribute("name") }
-                ctx.warn("$type '${el.getAttribute("name")}' not converted to k6 yet (k6/websockets)")
+                if (el.tagName == "push-message" || params.containsKey("extracts"))
+                    ctx.warn("$type '${el.getAttribute("name")}': push messages and WebSocket extractors are not converted to k6 (k6/websockets)")
                 CustomActionStep(type = type, name = el.getAttribute("name").ifEmpty { type }, parameters = params)
             }
 

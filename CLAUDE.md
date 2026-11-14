@@ -347,7 +347,10 @@ fin de chaque étape en mode navigateur, associées aux étapes dans l'ordre), r
 étapes ✔/✖ (erreurs `expect.soft`), Détails (erreur, requêtes NeoLoad de l'étape ✔ / ⚠ autre statut / ✖ non faite),
 Capture, Réseau, **Couverture** (requêtes NeoLoad retrouvées dans le rejeu : méthode + chemin, requête ignorée),
 Code, Journal ; Ouvrir la trace (`playwright show-trace`), Rapport HTML, Dossier. Options (`pw.*`) : headed, think times,
-tours des Actions, délai, `--env` (`NL_PASSWORD`, `BASE_URL_*`, `NL_<VAR>`), chemin de npm. Une requête en échec réseau
+tours des Actions, **attente max** (`pw.wait` → `NL_WAIT_MS`, **10 min par défaut** : requête attendue, élément à
+cliquer/remplir, navigation ; une requête qui n'arrive jamais coûte donc cette durée), durée max du test (`pw.timeout2` →
+`NL_TIMEOUT_MS`, 4 h), `--env` (`NL_PASSWORD`, `BASE_URL_*`, `NL_<VAR>`), chemin de npm. En mode API, les ressources
+statiques sans extracteur sont ignorées selon les options du Check User Path K6 (`NL_SKIP_EXT`), « ignorées » dans la couverture. Une requête en échec réseau
 n'arrête pas le test (comme NeoLoad). **Exporter… / Exporter le projet Playwright…** : `package.json`,
 `playwright.config.ts`, `tests/*.spec.ts` + `*.api.spec.ts` + `nl-runtime.ts`, `data/`, README.
 
@@ -542,6 +545,8 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 | SQL Connection (action avancée) | `const db_<conn> = sql.open(driver_<id>, DB_<CONN>_DSN)` au scope module (`k6/x/sql` + `k6/x/sql/driver/<id>`), DSN dérivée de l'URL JDBC, identifiants via `__ENV.DB_<CONN>_USER/_PASSWORD` |
 | SQL (UPDATE / QUERY) | `sqlExec(db, name, statement)` / `const rowsN = sqlQuery(...)` (wrappers chronométrés → métriques `sql_duration`, `sql_errors`) ; `variableName` → `sqlVariables(ctx, name, rows)` qui expose `${name}`, `${name_col}`, `${name_col_N}`, `${name_col_count}` comme NeoLoad |
 | SQL Disconnection | `db_<conn>.close()` dans `teardown()` |
+| WebSocket channel (`websocket-channel-action`) | `nlWsOpen(uid, nom, nlWsUrl(BASE_URL + chemin), { jar: http.cookieJar(), headers })` (`k6/websockets`) : en-têtes de la poignée de main enregistrés sauf `Cookie`/`Host`/`Connection`/`Upgrade`/`Sec-WebSocket-*` (cookies de la session HTTP via le cookie jar) |
+| WebSocket message (`websocket-action`) | `nlWsSend(uidCanal, corps)` (texte, variables résolues) ; messages mis en file jusqu'à l'ouverture du canal ; `nlWsCloseAll()` en fin d'itération et de `teardown()` ; un canal de l'Init est rouvert à l'itération suivante |
 | Custom Action | Commenté avec warning |
 | Server | `const BASE_URL_* = __ENV.BASE_URL_* \|\| 'https://...'` |
 | Variable fichier CSV | `SharedArray` + `get_<var>()` (ligne courante), CSV copié dans `data/` |
@@ -757,9 +762,9 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 67 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
+# 69 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka, scenario.xml, motifs de date),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
-# comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel)
+# comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel), WebSocket (serveur WS local + vrai k6)
 ```
 
 ### Ajouter un nouveau type d'extracteur
@@ -861,6 +866,13 @@ donne **32 erreurs attendues** (16 parcours PFO × `var_redirect_code` / `var_re
 14 autres parcours : incohérence du projet NeoLoad) ; `k6 run --vus 1 --iterations 1` de chaque script généré sert de
 test de fumée (hôtes `*.grdf.net` injoignables hors réseau GRDF, donc `http_req_failed` attendu sur le poste macOS).
 
+Campagne complète du 14/11/2026 sur les 10 parcours SMK (un rejeu par moteur) : k6 et Playwright API donnent les mêmes
+résultats, sans écart dû à la conversion (CDT01 Navigation / Navigation_IA 100 %, Connexion et CDT03 100 % hors CSS
+renommés, CDT02 Estimation : `Segments.ID`, CDT04 : jeton OAuth figé / URL S3 présignées, CDT05 : « Missing required tag
+family », 409 si k6 et Playwright lancent la même simulation coup sur coup) ; Playwright navigateur : connexion SSO Okta en
+deux écrans OK (`credentials.passcode`), puis arrêt sur les actions métier non déductibles du nom (« National – SM360 »
+est une valeur de la liste « Groupe »).
+
 Codes de `scenario.xml` (vérifiés dans la GUI) : `duration-policy-entry type` 0 = sans limite, 1 = par itération,
 2 = par temps (`timeUnit` 0 = s, 1 = min, 2 = h) ; `delayTypeIncrement` / `*DelayType` 1 = s, 2 = min (0 = ancien
 format, traité en s). Interface NeoLoad : la barre « User Paths / Populations / Monitors & Connectors » est un
@@ -947,6 +959,6 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **Gros projets** | Vérifié sur un projet réel de 51 parcours / 1 900 requêtes / 15 actions Kafka (conversion CLI en 2 s, onglets K6 en moins d'une seconde par parcours). Les gros CSV (plusieurs centaines de Mo) sont copiés tels quels dans `data/` et chargés par `open()` : prévoir la mémoire côté k6 |
 | **Résultats .db** | Format binaire propriétaire NeoLoad, non lisible directement → on utilise les rapports HTML |
 | **End (par VU)** | k6 n'a pas de fin de VU : le conteneur End est joué une fois dans `teardown()`, sans la session des VU |
-| **WebSocket** | Les actions WebSocket (canal, message, push) restent commentées avec un avertissement (k6/websockets demanderait une fonction asynchrone) |
+| **WebSocket** | Canaux et messages convertis en `k6/websockets`. Les scripts étant synchrones, k6 traite les événements WebSocket après la partie synchrone de l'itération : les messages partent à l'ouverture du canal, en fin d'itération, pas au moment exact de NeoLoad ; les messages reçus sont comptés (`ws_msgs_received`) mais les extracteurs sur messages poussés et les actions `push-message` ne sont pas convertis. Playwright : la page ouvre son WebSocket elle-même (mode navigateur), non rejoué en mode API. Vérifié sur SMK CDT01 – Connexion : 2 canaux, 3 messages (`ws_sessions`, `ws_msgs_sent`) |
 | **Onglet K6** | Lit le projet sur disque : les modifications non enregistrées dans NeoLoad ne sont pas visibles tant que le projet n'est pas sauvegardé (⌘S) |
 | **Ollama** | Doit être lancé avant (`ollama serve`), modèle 3b limité en qualité d'analyse |

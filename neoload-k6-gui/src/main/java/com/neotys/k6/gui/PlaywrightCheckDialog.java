@@ -127,7 +127,7 @@ class PlaywrightCheckDialog extends JDialog {
             @Override public Component getTableCellRendererComponent(JTable t, Object v, boolean s, boolean f, int r, int c) {
                 super.getTableCellRendererComponent(t, v, s, f, r, c);
                 setHorizontalAlignment(CENTER);
-                if (!s) setForeground("✔".equals(v) ? OK : "⚠".equals(v) ? WARN : KO);
+                if (!s) setForeground("✔".equals(v) ? OK : "⚠".equals(v) ? WARN : "–".equals(v) ? MUTED : KO);
                 return this;
             }
         });
@@ -203,8 +203,10 @@ class PlaywrightCheckDialog extends JDialog {
         final String name = userPath;
         final PlaywrightRunner.Options o = new PlaywrightRunner.Options(mode, PREFS.getBoolean("pw.headed", false),
                 Math.max(1, PREFS.getInt("pw.iterations", 1)), PREFS.getBoolean("pw.think", false), envMap(PREFS.get("pw.env", "")),
-                Math.max(60, PREFS.getInt("pw.timeout", 600)), PlaywrightRunner.defaultRuntimeDir(),
-                PREFS.get("pw.npm", "").trim().isEmpty() ? null : PREFS.get("pw.npm", "").trim());
+                Math.max(60, PREFS.getInt("pw.timeout2", (int) PlaywrightRunner.DEFAULT_TIMEOUT_SECONDS)), PlaywrightRunner.defaultRuntimeDir(),
+                PREFS.get("pw.npm", "").trim().isEmpty() ? null : PREFS.get("pw.npm", "").trim(),
+                K6CheckOptionsDialog.Options.load().ignoredExtensions(),
+                Math.max(1, PREFS.getInt("pw.wait", (int) PlaywrightRunner.DEFAULT_WAIT_SECONDS)));
         new Thread(() -> {
             PlaywrightRunner.Result r = null;
             String error = null;
@@ -244,9 +246,10 @@ class PlaywrightCheckDialog extends JDialog {
         int n = r.getCoverage().size();
         int c = r.getCovered();
         coverageLabel.setForeground(n == 0 || c == n ? OK : c * 100 / Math.max(1, n) >= 80 ? WARN : KO);
-        long statusOk = r.getCoverage().stream().filter(PlaywrightRunner.Coverage::getStatusOk).count();
-        coverageLabel.setText("Couverture : " + c + " / " + n + " requêtes NeoLoad retrouvées, dont " + statusOk + " avec le statut enregistré · "
-                + r.getNetwork().size() + " requêtes faites");
+        long statusOk = r.getCoverage().stream().filter(x -> x.getStatusOk() && !x.getSkipped()).count();
+        long skipped = r.getCoverage().stream().filter(PlaywrightRunner.Coverage::getSkipped).count();
+        coverageLabel.setText("Couverture : " + c + " / " + n + " requêtes NeoLoad retrouvées, dont " + statusOk + " avec le statut enregistré"
+                + (skipped == 0 ? "" : " et " + skipped + " ressource(s) statique(s) ignorée(s)") + " · " + r.getNetwork().size() + " requêtes faites");
         root.removeAllChildren();
         for (PlaywrightRunner.PwStep s : r.getSteps()) root.add(node(s));
         DefaultTreeModel m = (DefaultTreeModel) tree.getModel();
@@ -315,7 +318,7 @@ class PlaywrightCheckDialog extends JDialog {
             if (c.getOk()) found++;
             rows.append("<tr><td style='color:").append(!c.getOk() ? "#c62828'>✖" : c.getStatusOk() ? "#2e9650'>✔" : "#ba7517'>⚠").append("</td><td>").append(c.getMethod())
                     .append("</td><td>").append(esc(c.getPath())).append("</td><td>").append(c.getRecordedStatus() == null ? "" : c.getRecordedStatus())
-                    .append("</td><td>").append(c.getFound() == null ? "non faite" : String.valueOf(c.getFound().getStatus())).append("</td></tr>");
+                    .append("</td><td>").append(c.getFound() == null ? "non faite" : c.getSkipped() ? "ignorée" : String.valueOf(c.getFound().getStatus())).append("</td></tr>");
         }
         if (total > 0) {
             h.append("Requêtes NeoLoad de cette étape retrouvées : <b>").append(found).append(" / ").append(total).append("</b>")
@@ -421,7 +424,9 @@ class PlaywrightCheckDialog extends JDialog {
         JCheckBox headed = new JCheckBox("Afficher le navigateur (headed)", PREFS.getBoolean("pw.headed", false));
         JCheckBox think = new JCheckBox("Jouer les think times", PREFS.getBoolean("pw.think", false));
         JSpinner iterations = new JSpinner(new SpinnerNumberModel(Math.max(1, PREFS.getInt("pw.iterations", 1)), 1, 20, 1));
-        JSpinner timeout = new JSpinner(new SpinnerNumberModel(Math.max(60, PREFS.getInt("pw.timeout", 600)), 60, 7200, 60));
+        JSpinner wait = new JSpinner(new SpinnerNumberModel(Math.max(1, PREFS.getInt("pw.wait", (int) PlaywrightRunner.DEFAULT_WAIT_SECONDS)), 1, 86_400, 30));
+        wait.setToolTipText("Mode navigateur : attente maximale d'une requête attendue, d'un élément à cliquer / remplir ou d'une navigation (NL_WAIT_MS)");
+        JSpinner timeout = new JSpinner(new SpinnerNumberModel(Math.max(60, PREFS.getInt("pw.timeout2", (int) PlaywrightRunner.DEFAULT_TIMEOUT_SECONDS)), 60, 86_400, 600));
         JTextField env = new JTextField(PREFS.get("pw.env", ""), 40);
         env.setToolTipText("VAR=valeur séparées par des espaces : BASE_URL_*, NL_PASSWORD (champs mot de passe), NL_<VARIABLE>, NL_ROW…");
         JTextField npm = new JTextField(PREFS.get("pw.npm", ""), 40);
@@ -430,7 +435,8 @@ class PlaywrightCheckDialog extends JDialog {
         p.add(headed);
         p.add(think);
         p.add(labeled("Tours des Actions", iterations));
-        p.add(labeled("Délai max (s)", timeout));
+        p.add(labeled("Attente max d'une requête / d'un élément (s)", wait));
+        p.add(labeled("Durée max du test (s)", timeout));
         p.add(new JLabel("Variables d'environnement (NL_PASSWORD=… BASE_URL_…=…) :"));
         p.add(env);
         p.add(new JLabel("npm :"));
@@ -442,7 +448,8 @@ class PlaywrightCheckDialog extends JDialog {
         PREFS.putBoolean("pw.headed", headed.isSelected());
         PREFS.putBoolean("pw.think", think.isSelected());
         PREFS.putInt("pw.iterations", (Integer) iterations.getValue());
-        PREFS.putInt("pw.timeout", (Integer) timeout.getValue());
+        PREFS.putInt("pw.wait", (Integer) wait.getValue());
+        PREFS.putInt("pw.timeout2", (Integer) timeout.getValue());
         PREFS.put("pw.env", env.getText().trim());
         PREFS.put("pw.npm", npm.getText().trim());
     }
@@ -531,8 +538,8 @@ class PlaywrightCheckDialog extends JDialog {
                 case 2: return e.getMethod();
                 case 3: return e.getPath();
                 case 4: return e.getRecordedStatus() == null ? "" : String.valueOf(e.getRecordedStatus());
-                case 5: return e.getFound() == null ? "non faite" : String.valueOf(e.getFound().getStatus());
-                default: return !e.getOk() ? "✖" : e.getStatusOk() ? "✔" : "⚠";
+                case 5: return e.getFound() == null ? "non faite" : e.getSkipped() ? "ignorée" : String.valueOf(e.getFound().getStatus());
+                default: return !e.getOk() ? "✖" : e.getSkipped() ? "–" : e.getStatusOk() ? "✔" : "⚠";
             }
         }
         @Override public Class<?> getColumnClass(int c) { return c == 0 ? Integer.class : String.class; }

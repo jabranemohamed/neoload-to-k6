@@ -138,7 +138,9 @@ avec le même surlignage que l'onglet K6, en deux modes :
 `@playwright/test` et Chromium sont installés une fois dans `~/.neotys/playwright-runtime`) : étapes ✔/✖, capture par
 étape, réseau, **couverture** des requêtes NeoLoad retrouvées pendant le rejeu, trace et rapport HTML Playwright.
 **Exporter…** écrit un projet Playwright complet (`package.json`, `playwright.config.ts`, `tests/`, `data/`). Les mots
-de passe ne sont jamais copiés (`NL_PASSWORD`) ; une variable NeoLoad `X` se surcharge par `NL_X`.
+de passe ne sont jamais copiés (`NL_PASSWORD`) ; une variable NeoLoad `X` se surcharge par `NL_X`. En mode navigateur,
+l'attente d'une requête, d'un élément ou d'une navigation est de **10 minutes par défaut**, réglable par `NL_WAIT_MS`
+(millisecondes) ou dans les options de la fenêtre.
 
 ## Export en ligne de commande
 
@@ -193,6 +195,7 @@ Le rapport console commence par la section « Errors: variables not extracted / 
 | Ramp-up, pics, charge personnalisée | `ramping-vus` avec `stages` calculées |
 | Kafka (`KafkaSendAction`) | `Producer.produce()` xk6-kafka avec SASL/TLS, headers, Avro via schema registry |
 | SQL Connection / SQL / SQL Disconnection | `sql.open()`, `db.exec()`, `db.query()` xk6-sql, métriques `sql_duration` / `sql_errors` |
+| WebSocket (canal, message) | `k6/websockets` : `new WebSocket(...)` avec les cookies de la session HTTP, messages envoyés à l'ouverture du canal, fermeture en fin d'itération (métriques `ws_sessions`, `ws_msgs_sent`, `ws_msgs_received`) |
 
 Les mots de passe ne sont **jamais copiés** dans les scripts : ils se passent par variables d'environnement (`KAFKA_SASL_PASSWORD`, `SCHEMA_REGISTRY_PASSWORD`, `DB_<CONNEXION>_PASSWORD`).
 

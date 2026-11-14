@@ -381,8 +381,15 @@ class PlaywrightGenerator {
                         else -> "custom" to "?"
                     }
                     mark(kind, name)
-                    b.line("nlTodo(${str("$name : action non HTTP non convertie en Playwright")});")
-                    warnings += "$name : action non HTTP (Kafka, SQL, action personnalisée) non convertie en Playwright"
+                    if (com.neotys.k6.generator.WebSocketGenerator.isWebSocket(s) && !api) {
+                        b.comment("$name : WebSocket ouvert et utilisé par la page elle-même")
+                    } else if (com.neotys.k6.generator.WebSocketGenerator.isWebSocket(s)) {
+                        b.line("nlTodo(${str("$name : WebSocket non rejoué en mode API (le script k6 le rejoue avec k6/websockets)")});")
+                        warnings += "$name : WebSocket non rejoué en mode API Playwright"
+                    } else {
+                        b.line("nlTodo(${str("$name : action non HTTP non convertie en Playwright")});")
+                        warnings += "$name : action non HTTP (Kafka, SQL, action personnalisée) non convertie en Playwright"
+                    }
                     end()
                 }
             }
@@ -529,6 +536,8 @@ class PlaywrightGenerator {
             if (headers.isNotEmpty()) opts += "headers: { " + headers.joinToString(", ") { str(it.name) + ": " + tpl(it.value ?: "") } + " }"
             if (!r.body.isNullOrEmpty() && r.method != HttpMethod.GET) opts += "data: " + tpl(r.body)
             if (r.followsRedirect) opts += "redirect: true"
+            val ext = com.neotys.k6.generator.RequestGenerator.extensionOf(r.url)
+            if (r.extractors.isEmpty() && ext in STATIC_EXT) opts += "ext: ${str(ext)}"
             val label = "${r.method} ${pathOf(r.url)}"
             b.line("r = await nlFetch(request, ${str(r.method.name)}, ${urlExpr(r)}" + (if (opts.isEmpty()) "" else ", { ${opts.joinToString(", ")} }") + ");")
             b.line("nlExpectStatus(r, ${r.recordedStatus ?: "undefined"}, ${str(label)});")
@@ -678,7 +687,7 @@ class PlaywrightGenerator {
                 val sel = str("[name=\"$k\"]")
                 when {
                     input == null || type == "hidden" || type == "submit" || type == "button" -> {}
-                    type == "password" || PASSWORD_KEY.containsMatchIn(k) -> b.line("await form.locator($sel).fill(process.env.NL_PASSWORD ?? '');  // mot de passe jamais copié")
+                    type == "password" || PASSWORD_KEY.containsMatchIn(k) -> b.line("await form.locator($sel).fill(${password(v)});  // mot de passe jamais copié")
                     input.tagName() == "select" -> b.line("await form.locator($sel).selectOption(${tpl(v)});")
                     type == "checkbox" || type == "radio" -> b.line("await form.locator(${str("[name=\"$k\"][value=\"$v\"]")}).check();")
                     else -> b.line("await form.locator($sel).fill(${tpl(v)});")
@@ -699,10 +708,14 @@ class PlaywrightGenerator {
 
         val extracted: Set<String> by lazy { com.neotys.k6.transform.VariableInliner.collectExtractorNames(up) }
 
+        /** NL_PASSWORD, else the NeoLoad variable the recording used (project data, read at run time), never a literal. */
+        fun password(recorded: String): String =
+            if (VAR.matches(recorded.trim())) "process.env.NL_PASSWORD ?? ${tpl(recorded.trim())}" else "process.env.NL_PASSWORD ?? ''"
+
         fun fills(r: Request, fields: List<Pair<String, String>>) {
             b.line("// ⚠ à confirmer : champs déduits du corps de ${r.method} ${pathOf(r.url)}")
             for ((k, v) in fields) {
-                if (PASSWORD_KEY.containsMatchIn(k)) b.line("await nlFill(page, ${str(k)}, process.env.NL_PASSWORD ?? '');  // mot de passe jamais copié")
+                if (PASSWORD_KEY.containsMatchIn(k)) b.line("await nlFill(page, ${str(k)}, ${password(v)});  // mot de passe jamais copié")
                 else b.line("await nlFill(page, ${str(k)}, ${tpl(v)});")
             }
             b.line("await nlSubmitActive(page);")
