@@ -600,7 +600,7 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 | Server | `const BASE_URL_* = __ENV.BASE_URL_* \|\| 'https://...'` |
 | Variable fichier CSV | `SharedArray` + `get_<var>()` (ligne courante), CSV copié dans `data/` |
 | Variable liste (valeurs inline) | `SharedArray` avec les lignes embarquées (valeurs Java sérialisées décodées) + `get_<var>()` |
-| Ligne courante d'une variable fichier/liste | ordre aléatoire → ligne aléatoire ; politique « par VU » → une ligne par VU ; sinon ligne suivante à chaque itération du test (`exec.scenario.iterationInTest`, partagé entre VU comme NeoLoad), utilisable aussi dans l'Init et `teardown()` ; colonnes placées selon leur attribut `number` |
+| Ligne courante d'une variable fichier/liste | ordre aléatoire → ligne aléatoire ; politique « par VU » (`policy="4"`, fichiers d'utilisateurs) → une ligne par VU ; sinon (`policy="5"`, chaque itération : fichiers de données) ligne suivante à chaque itération du test (`exec.scenario.iterationInTest`, partagé entre VU comme NeoLoad), utilisable aussi dans l'Init et `teardown()` ; colonnes placées selon leur attribut `number`. **« Commencer à la ligne N »** (`offset`) : les N−1 premières lignes de données sont sautées (`data[(i + N-1) % data.length]`) — les testeurs avancent ce réglage quand les premières lignes sont consommées |
 | Élément désactivé (`enabled="false"`) | Ignoré (NeoLoad ne l'exécute pas) ; un avertissement donne le nombre d'éléments ignorés |
 | Population (Runtime) | un scénario k6 `<population>: { exec: '<population>', … }` + `export function <population>(data)` appelant le(s) parcours (répartition pondérée) |
 | Charge constante + durée « par temps » | `executor: 'constant-vus'`, `vus`, `duration` |
@@ -775,7 +775,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 76 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
+# 77 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
 # connexion SSO SAML (formulaire postType 1 rejoué depuis ses paramètres, entités HTML numériques, en-tête Cookie variabilisé, redirection par refererUid ; vrai k6 + serveur local),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
 # comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel), WebSocket (serveur WS local + vrai k6)
@@ -931,6 +931,17 @@ recette : `/v3/assets/version.json` et `liens-utils.json` répondent 301 (dépla
 redirection (`actionType="2"`), son URL vient de l'en-tête `Location`. Ces parcours font de **vraies connexions** avec
 la première ligne de `jdd_users_pfo.csv` / `jdd_users_pdi.csv`.
 
+Validation complète (Init + Actions, une itération, `tools\auth-check\ … full`) des mêmes 30 parcours, le 15/11/2026 :
+**22 parcours entièrement conformes** ; 6 parcours (TR11, TR36, TR41, TR48, TR50, TR51) n'ont que des requêtes qui
+répondent 200 là où l'enregistrement NeoLoad avait une erreur (502, 503, 400, 403, 404, 413 : 9 requêtes) ; 2 parcours
+dépendent de l'état des données : TR17 (la demande lue n'est plus annulable, `action_annuler_demande` non trouvée) et
+TR47 (aucune tâche à programmer pour le PCE lu, `var_id_tache` non trouvée). Au total 1 485 requêtes jouées, aucune
+erreur de conversion restante. Deux défauts trouvés et corrigés à cette occasion : la ligne de départ des fichiers de
+données (`offset`) était ignorée (TR47 : 4 écarts → 1 une fois corrigée) et les codes `policy` 4 / 5 étaient inversés.
+Les 26 autres parcours ont été validés **avant** ces deux corrections, donc avec la première ligne de leurs fichiers
+de données. Ces rejeux créent de **vraies demandes** en recette (MES, MHS, coupure, réclamation…) : une seule itération
+par parcours, ne pas relancer la série sans demande.
+
 Campagne complète du 14/11/2026 sur les 10 parcours SMK (un rejeu par moteur) : k6 et Playwright API donnent les mêmes
 résultats, sans écart dû à la conversion (CDT01 Navigation / Navigation_IA 100 %, Connexion et CDT03 100 % hors CSS
 renommés, CDT02 Estimation : `Segments.ID`, CDT04 : jeton OAuth figé / URL S3 présignées, CDT05 : « Missing required tag
@@ -997,6 +1008,12 @@ ses nœuds requête rendent `[name=…;path=…;uid=…]` par `convertValueToTex
   sont encodés en UTF-8 quel que soit `postCharset`.
 - Extracteurs : `matchNumber="0"` = occurrence aléatoire, `template` `$1$-$2$`, `valueCustomEncoded` + `<jsDecoder>`,
   `extractFromVarName`, recherche dans le corps **et** les en-têtes ; colonnes de variable fichier placées selon `number`.
+- Variables : codes lus dans la bibliothèque que NeoLoad embarque (`lib/neoload-writer-*.jar`, `VariableWriter`,
+  `FileVariableWriter` ; `javap -p -c` les montre) : `policy` 1 = chaque utilisation, 2 = chaque requête, 3 = chaque page,
+  **4 = chaque utilisateur virtuel, 5 = chaque itération** ; `range` 1 = global, 2 = local, 4 = unique ; `order` 1 =
+  séquentiel, 2 = aléatoire ; `whenOutOfValues` `CYCLE_VALUES` / `STOP_TEST` / `DEFAULT_VALUE` ; `offset` d'une
+  variable fichier = numéro de la première ligne de **données** à lire (`getNumOfFirstRowData`, 1 = première ligne
+  après l'en-tête). Quand un code NeoLoad est incertain, le lire dans ces JAR plutôt que le déduire.
 - Le Check User Path de NeoLoad ne joue pas les think times et compare au statut enregistré : le Check User Path K6 fait
   de même par défaut.
 

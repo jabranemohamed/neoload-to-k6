@@ -13,13 +13,16 @@ import java.util.stream.Stream;
  * export en mode verification (nlTrace), fonction default coupee juste apres nlInit() (Init = connexion),
  * teardown desactive, puis rejeu par K6Validator.checkScript (1 VU, 1 iteration, sans think times).
  *
- * Usage : AuthCheck <export|run> <projet NeoLoad> <dossier de travail> <k6> <parcours> [<parcours>...]
+ * Usage : AuthCheck <export|run|rerun|full> <projet NeoLoad> <dossier de travail> <k6> <parcours> [<parcours>...]
+ *   run  : authentification seule ; full : parcours complet (Init + Actions + End), une iteration, comme le
+ *   Check User Path K6 (les Actions font de vraies operations sur l'environnement vise).
  */
 public class AuthCheck {
     static final Set<String> IGNORE = new LinkedHashSet<>(Arrays.asList(".css", ".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp", ".ico"));
 
     public static void main(String[] a) throws Exception {
-        boolean run = a[0].equals("run") || a[0].equals("rerun");
+        boolean fullMode = a[0].equals("full"); // full : parcours complet (Init + Actions + End), une iteration, comme le Check User Path K6
+        boolean run = a[0].equals("run") || a[0].equals("rerun") || fullMode;
         boolean export = !a[0].equals("rerun"); // rerun : rejoue le script deja exporte (eventuellement corrige a la main)
         Path project = Paths.get(a[1]);
         Path work = Paths.get(a[2]);
@@ -39,17 +42,19 @@ public class AuthCheck {
                 script = s.filter(p -> p.toString().endsWith(".js")).findFirst().orElse(null);
             } catch (IOException e) { script = null; }
             if (script == null) { System.out.println("### " + name + " : NON EXPORTE"); tsv.append(name).append("\t0\t0\t0\t0\t-1\tnon exporte\n"); continue; }
-            String cut = export ? authOnly(script) : "script existant rejoue tel quel";
+            String cut = fullMode ? "parcours complet, 1 iteration" : export ? authOnly(script) : "script existant rejoue tel quel";
             System.out.println("### " + name + " : " + script.getFileName() + " ; " + cut);
             if (!run) continue;
 
-            K6Validator.Result r = new K6Validator().checkScript(script, k6, Collections.emptyMap(), 300, dir.resolve("run"), 65536, s -> kotlin.Unit.INSTANCE);
+            K6Validator.Result r = new K6Validator().checkScript(script, k6, Collections.emptyMap(), fullMode ? 900 : 300, dir.resolve("run"), 65536, s -> kotlin.Unit.INSTANCE);
             Files.writeString(dir.resolve("k6.log"), mask(r.getLog()), StandardCharsets.UTF_8);
             int played = 0, ok = 0, ko = 0, skipped = 0;
             StringBuilder detail = new StringBuilder();
             StringBuilder full = new StringBuilder();
+            java.util.List<K6Validator.RequestResult> points = r.getRequests(); // meme ordre que les traces jouees
             for (K6Validator.Trace t : r.getTraces()) {
                 if (t.getSkipped()) { skipped++; continue; }
+                String group = played < points.size() ? points.get(played).getGroup().replaceFirst("^::", "").replaceAll("::.*", "") : "";
                 played++;
                 boolean good = t.getOk();
                 if (good) ok++; else ko++;
@@ -60,7 +65,11 @@ public class AuthCheck {
                 }
                 detail.append(String.format("  %s #%-3d %-6s %-3d (enr. %s) %s%s%s%n", good ? "OK " : "KO ", t.getId(), t.getMethod(), t.getStatus(),
                         t.getRecordedStatus() == null ? "-" : t.getRecordedStatus().toString(), shorten(t.getUrl().replaceAll("\\?.*", "?…"), 110),
-                        t.getError() == null ? "" : "  ERREUR=" + shorten(t.getError(), 90), vars.length() == 0 ? "" : "  vars:" + vars));
+                        t.getError() == null ? "" : "  ERREUR=" + shorten(t.getError(), 90),
+                        (vars.length() == 0 ? "" : "  vars:" + vars) + (group.isEmpty() ? "" : "  [" + group + "]")));
+                // ecart : debut de la reponse, pour distinguer une regle metier, une donnee epuisee ou une erreur technique
+                if (!good && t.getError() == null) detail.append("        reponse: ")
+                    .append(shorten(mask(t.getResponseBody()).replaceAll("\\s+", " "), 260)).append(System.lineSeparator());
                 full.append("==== #").append(t.getId()).append(' ').append(t.getMethod()).append(' ').append(t.getUrl()).append("\n")
                     .append("statut ").append(t.getStatus()).append(" (enregistre ").append(t.getRecordedStatus()).append(") erreur=").append(t.getError()).append("\n")
                     .append("-- en-tetes requete: ").append(mask(String.valueOf(t.getRequestHeaders()))).append("\n")

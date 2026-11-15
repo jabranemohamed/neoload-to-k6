@@ -175,4 +175,49 @@ class NeoLoadXmlParserTest {
         assertThat(script).contains("for (let i = 0; i < 3; i++)")
         assertThat(script).contains("includes('token')")
     }
+
+    /** NeoLoad "Start from line" (offset): testers move it forward when the first rows of a data file are used up. */
+    @Test
+    fun `a file variable starts from its NeoLoad start line`() {
+        val dir = tempDir.resolve("Offset")
+        Files.createDirectories(dir.resolve("variables"))
+        dir.resolve("variables").resolve("jdd.csv").writeText("NUMERO\n" + (1..30).joinToString("\n") { "D$it" } + "\n")
+        dir.resolve("Offset.nlp").writeText("project.name=Offset\nproject.config.path=repository.xml\n")
+        dir.resolve("repository.xml").writeText("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <repository>
+              <http-server hostname="api.example.com" port="443" ssl="true" uid="api"/>
+              <variable-file delimiters="," filename="variables/jdd.csv" name="JDD" offset="16" order="1" policy="5" range="1" uid="v1" useFirstLine="true" whenOutOfValues="CYCLE_VALUES">
+                <column name="NUMERO" number="0"/>
+              </variable-file>
+              <variable-file delimiters="," filename="variables/jdd.csv" name="FIRST" offset="1" order="1" policy="5" range="1" uid="v2" useFirstLine="true" whenOutOfValues="CYCLE_VALUES">
+                <column name="NUMERO" number="0"/>
+              </variable-file>
+              <virtual-user errorPolicy="DO_NOTHING" failedAssertionPolicy="DO_NOTHING" type="LEGACY" uid="P">
+                <actions-container element-number="1" execution-type="0" weightsEnabled="false">
+                  <weighted-embedded-action uid="r1"/>
+                </actions-container>
+              </virtual-user>
+              <http-action actionType="1" method="GET" name="get" path="/d/${'$'}{JDD.NUMERO}/${'$'}{FIRST.NUMERO}" serverUid="api" uid="r1"/>
+            </repository>
+        """.trimIndent())
+
+        val file = NeoLoadXmlParser().parse(dir).project.variables.filterIsInstance<FileVariable>().first { it.name == "JDD" }
+        assertThat(file.startFromLine).isEqualTo(16)
+
+        val out = tempDir.resolve("out-offset")
+        ConversionPipeline().execute(ConversionConfig(projectDir = dir, outputDir = out))
+        val script = out.resolve("scripts/p.js").readText()
+        // policy 5 = each iteration: the 16th row of data on the first iteration of the test, then the following ones
+        assertThat(file.changePolicy).isEqualTo(ChangePolicy.EACH_ITERATION)
+        assertThat(script).contains("data_jDD[(i + 15) % data_jDD.length]")
+        // start line 1: unchanged accessor
+        assertThat(script).contains("data_fIRST[i % data_fIRST.length]")
+        // policy 4 = each virtual user: one row per VU (user accounts)
+        val users = dir.resolve("repository.xml").readText().replace("name=\"FIRST\" offset=\"1\" order=\"1\" policy=\"5\"", "name=\"FIRST\" offset=\"1\" order=\"1\" policy=\"4\"")
+        dir.resolve("repository.xml").writeText(users)
+        ConversionPipeline().execute(ConversionConfig(projectDir = dir, outputDir = tempDir.resolve("out-users")))
+        assertThat(tempDir.resolve("out-users").resolve("scripts/p.js").readText())
+            .contains("data_fIRST[Math.max(0, vu - 1) % data_fIRST.length]")
+    }
 }

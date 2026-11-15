@@ -1516,12 +1516,18 @@ class NeoLoadXmlParser {
 
     // --- Utility methods ---
 
+    /**
+     * NeoLoad `policy` attribute. Codes read in NeoLoad's own project writer (`neoload-writer`,
+     * `VariableWriter.getPolicyCode`): 1 = each use, 2 = each request, 3 = each page, 4 = each virtual user,
+     * 5 = each iteration. Data files are usually 5 (a new row for every iteration), user files 4 (one account
+     * per virtual user).
+     */
     private fun policyFromInt(value: String): ChangePolicy = when (value) {
-        "0" -> ChangePolicy.EACH_USE
-        "1" -> ChangePolicy.EACH_REQUEST
-        "2" -> ChangePolicy.EACH_PAGE
-        "3" -> ChangePolicy.EACH_ITERATION
-        "5" -> ChangePolicy.EACH_USER
+        "1" -> ChangePolicy.EACH_USE
+        "2" -> ChangePolicy.EACH_REQUEST
+        "3" -> ChangePolicy.EACH_PAGE
+        "4" -> ChangePolicy.EACH_USER
+        "5" -> ChangePolicy.EACH_ITERATION
         else -> ChangePolicy.EACH_ITERATION
     }
 
