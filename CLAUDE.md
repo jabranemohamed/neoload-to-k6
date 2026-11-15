@@ -399,6 +399,39 @@ statiques sans extracteur sont ignorées selon les options du Check User Path K6
 n'arrête pas le test (comme NeoLoad). **Exporter… / Exporter le projet Playwright…** : `package.json`,
 `playwright.config.ts`, `tests/*.spec.ts` + `*.api.spec.ts` + `nl-runtime.ts`, `data/`, README.
 
+**Sans npm** (poste GRDF : pas de Node.js, `nodejs.org` et le CDN des navigateurs Playwright bloqués par Zscaler) :
+`tools/playwright-runtime/setup-from-neoload.ps1` prépare `~/.neotys/playwright-runtime` avec le `node.exe` et
+`playwright-core` du pilote Playwright de NeoLoad (`lib/driver-bundle-<v>.jar`) plus `@playwright/test` / `playwright` de
+même version pris sur `registry.npmjs.org` (autorisé). `PlaywrightRunner` lance alors `node <runtime>/node_modules/@playwright/test/cli.js`
+(`findNode`, `PLAYWRIGHT_CLI`) et pointe `PLAYWRIGHT_BROWSERS_PATH` sur `<NeoLoad>/browsers` si sa révision de Chromium
+est celle du runtime (`installedBrowsers`). `playwright.config.ts` reprend `HTTPS_PROXY` / `NO_PROXY` (ou `NL_PROXY` /
+`NL_NO_PROXY`) pour le navigateur et les requêtes API (Playwright ne lit pas ces variables seul).
+
+Corrections du 15/11/2026 (campagne Vega TR01–TR51) : JavaScript NeoLoad converti **avec les noms NeoLoad** en mode
+API (`v('X')`, `ctx['X'] = …`, `PlaywrightGenerator.playwrightJs`, au lieu du code k6 `ctx.varX` qui ne posait jamais la
+variable), condition sur un **nom de variable nu** (`var_nombre_total > 0` → `v('var_nombre_total')`), mêmes règles que le
+k6 pour le formulaire `postType=1`, l'en-tête `Cookie` variabilisé (`cookie: { recorded, injected }` dans `nlFetch`), la
+redirection par `refererUid` (`redirect: '<uid>'`, `keep`) et la ligne de départ des fichiers (`nlCsv(…, start)`). Mode
+navigateur : écran de connexion déduit des appels API de connexion (`identifier`, `passcode` d'Okta `/idp/idx/identify` et
+`/challenge/answer`, même dans une transaction technique « /… »), formulaires SAML / OpenID envoyés **par la page**
+(`SAMLRequest`, `SAMLResponse`, `RelayState`…) laissés au navigateur, `nlFill` n'appuie sur Entrée que sur un écran de
+connexion, une étape « à compléter » n'attend plus `NL_WAIT_MS` ses requêtes (`NL_TODO_WAIT_MS`, 3 s) ; couverture : les
+fichiers statiques non demandés par la page (renommés par un nouveau build) et les redirections rejouées à l'URL du
+serveur sont « ignorés », pas « non faits ».
+
+Campagne Playwright du 15/11/2026 sur Vega TR01–TR51 (30 parcours, une itération, `tools/playwright-check/PwCheck.java`,
+même moteur que la fenêtre) : **mode API** au niveau du k6 — 21 parcours réussis, 7 dont les seuls écarts sont des 200
+là où NeoLoad avait enregistré une erreur (400, 403, 404, 413, 502, 503), 2 dépendant des données ou du projet (TR14 :
+403 à la prise de rendez-vous, probablement déjà pris par un rejeu précédent ; TR43 : `${Var_TR43_PCE_ID}` défini nulle
+part, vide en Playwright) ; TR02, 03, 04, 06, 15 et 17 sautent leur branche principale car les rejeux précédents ont
+déjà créé la demande sur le même PCE (« non recevable »). **Mode navigateur** : connexion SSO Okta réussie et portail
+atteint sur les 30 parcours (PFO : identifiant puis mot de passe, SAML ; PDI : identifiant + mot de passe sur un écran),
+puis les écrans métier restent « à compléter » : les noms de transactions (`BP001_Changer_CAD`, `ET02_Liste_Demandes`)
+ne disent pas quoi cliquer et le portail a été redéployé depuis l'enregistrement (`chunk-*.js` au lieu de `277.*.js`),
+donc les champs déduits des corps JSON (`code_postal`…) n'existent pas à l'écran. Écart Node ↔ Go : une connexion
+keep-alive fermée par le portail PDI pendant l'échange Okta donnait `socket hang up` en Playwright (k6 renvoie la
+requête) : `nlFetch` renvoie une fois une requête idempotente interrompue.
+
 Vérifié : tests de bout en bout (`PlaywrightGeneratorTest`, site local : lien, formulaire, redirection, API ; les deux
 modes joués avec le vrai Playwright), K6_Demo (API fidèle au projet : la connexion de la démo n'a pas de corps), SMK
 « CDT01 – Connexion » (API 64/64 ; navigateur : accueil, saisie de l'email, écran « GRDF Preprod » puis « 03- Environement »
@@ -775,7 +808,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 77 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
+# 78 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
 # connexion SSO SAML (formulaire postType 1 rejoué depuis ses paramètres, entités HTML numériques, en-tête Cookie variabilisé, redirection par refererUid ; vrai k6 + serveur local),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
 # comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel), WebSocket (serveur WS local + vrai k6)

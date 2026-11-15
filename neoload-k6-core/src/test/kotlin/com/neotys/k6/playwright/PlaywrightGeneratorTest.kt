@@ -154,6 +154,90 @@ class PlaywrightGeneratorTest {
         assertThat(s.warnings).anyMatch { it.contains("clic sur « Commandes »") }
     }
 
+    /**
+     * Okta SSO as recorded on the GRDF portals: technical transactions named after their request ("/auth/services/…"),
+     * the identifier and the password sent by the sign-in widget (JSON API calls), SAML forms posted by the page itself,
+     * and a NeoLoad JavaScript that decodes the state token for the next request.
+     */
+    @Test
+    fun `Okta sign-in screens, automatic SAML forms and NeoLoad JavaScript`() {
+        val dir = tempDir.resolve("Sso")
+        Files.createDirectories(dir.resolve("variables"))
+        Files.createDirectories(dir.resolve("scripts"))
+        dir.resolve("variables").resolve("users.csv").writeText("user;pwd\nalice;secret\n")
+        dir.resolve("scripts").resolve("jsAction_1.js").writeText("""
+            var tokenEnc = context.variableManager.getValue("Var_StateToken");
+            var tokenDec = tokenEnc.replace(/\\x([0-9A-Fa-f]{2})/g, function(_, h) { return String.fromCharCode(parseInt(h, 16)); });
+            context.variableManager.setValue("Var_StateToken_Decode", tokenDec);
+        """.trimIndent())
+        dir.resolve("Sso.nlp").writeText("project.name=Sso\nproject.config.path=repository.xml\n")
+        val xhr = """<header name="sec-fetch-dest" value="empty"/><header name="sec-fetch-mode" value="cors"/>"""
+        val nav = """<header name="sec-fetch-dest" value="document"/><header name="sec-fetch-mode" value="navigate"/>"""
+        dir.resolve("repository.xml").writeText("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <repository>
+              <http-server hostname="idp.example.com" port="443" ssl="true" uid="idp"/>
+              <variable-file delimiters=";" filename="variables/users.csv" name="users" offset="1" order="1" policy="4" range="1" uid="v1" useFirstLine="true" whenOutOfValues="CYCLE_VALUES">
+                <column name="user" number="0"/><column name="pwd" number="1"/>
+              </variable-file>
+              <virtual-user errorPolicy="DO_NOTHING" failedAssertionPolicy="DO_NOTHING" type="LEGACY" uid="P">
+                <init-container element-number="1" execution-type="0" weightsEnabled="false"><weighted-embedded-action uid="login"/></init-container>
+                <actions-container element-number="1" execution-type="0" weightsEnabled="false"/>
+              </virtual-user>
+              <basic-logical-action-container name="ET00_LOGIN" uid="login" element-number="1" execution-type="0" weightsEnabled="false">
+                <weighted-embedded-action uid="p0"/><weighted-embedded-action uid="js"/><weighted-embedded-action uid="p1"/>
+                <weighted-embedded-action uid="p2"/><weighted-embedded-action uid="if1"/>
+              </basic-logical-action-container>
+              <http-page name="/" uid="p0"><embedded-action>r0</embedded-action></http-page>
+              <js-action enabled="true" filename="scripts/jsAction_1.js" name="StateToken_Decode" uid="js"/>
+              <http-page name="/auth/services/devicefingerprint" uid="p1"><embedded-action>r1</embedded-action></http-page>
+              <http-page name="/app/sso/saml" uid="p2"><embedded-action>r2</embedded-action></http-page>
+              <http-page name="/idp/idx/challenge/answer" uid="p3"><embedded-action>r3</embedded-action></http-page>
+              <http-action actionType="1" method="GET" name="/" path="/" serverUid="idp" uid="r0" recordedResponseCode="200">$nav
+                <variable-extractor name="Var_StateToken" uid="e1" extractType="5" regExp="stateToken=(\w+)" matchNumber="1" defaultValue="NONE"/>
+                <variable-extractor name="var_nombre_total" uid="e2" extractType="5" regExp="total=(\d+)" matchNumber="1" defaultValue="0"/>
+              </http-action>
+              <if-action name="condition" uid="if1">
+                <conditions><condition operand1="var_nombre_total" operator="GREATER" operand2="0"/></conditions>
+                <then-container><weighted-embedded-action uid="p3"/></then-container>
+              </if-action>
+              <http-action actionType="1" method="POST" name="/idp/idx/identify" path="/idp/idx/identify" postType="4" serverUid="idp" uid="r1" recordedResponseCode="200">$xhr
+                <header name="Content-Type" value="application/json"/>
+                <textPostContent><![CDATA[{"identifier":"${'$'}{users.user}","rememberMe":false,"stateHandle":"${'$'}{Var_StateToken_Decode}"}]]></textPostContent>
+              </http-action>
+              <http-action actionType="1" method="POST" name="/app/sso/saml" path="/app/sso/saml" postType="1" serverUid="idp" uid="r2" recordedResponseCode="200">$nav
+                <parameter name="SAMLRequest" value="${'$'}{Var_SAMLRequest}"/><parameter name="RelayState" value="${'$'}{Var_RelayState}"/>
+                <parameter name="LoginHint" value="${'$'}{users.user}"/>
+              </http-action>
+              <http-action actionType="1" method="POST" name="/idp/idx/challenge/answer" path="/idp/idx/challenge/answer" postType="4" serverUid="idp" uid="r3" recordedResponseCode="200">$xhr
+                <header name="Content-Type" value="application/json"/>
+                <textPostContent><![CDATA[{"credentials":{"passcode":"${'$'}{users.pwd}"},"stateHandle":"${'$'}{Var_StateToken_Decode}"}]]></textPostContent>
+              </http-action>
+            </repository>
+        """.trimIndent())
+        val lp = load(dir)
+
+        // API mode: the NeoLoad JavaScript reads and writes the variables under their NeoLoad names
+        val api = LiveConverter().convertPlaywright(lp, "P", PlaywrightMode.API).content
+        assertThat(api)
+            .contains("var tokenEnc = v('Var_StateToken');")
+            .contains("ctx['Var_StateToken_Decode'] = String(tokenDec);")
+            .contains("\"stateHandle\":\"\${v('Var_StateToken_Decode')}\"")
+            .doesNotContain("ctx.varStateTokenDecode")
+            // a condition on the bare name of a variable compares its value, not the name
+            .contains("if (Number(v('var_nombre_total')) > Number('0'))")
+            .doesNotContain("Number('var_nombre_total')")
+
+        // browser mode: the login and the password are typed, the SAML form is left to the page
+        val ui = LiveConverter().convertPlaywright(lp, "P", PlaywrightMode.BROWSER).content
+        assertThat(ui)
+            .contains("await nlFill(page, 'identifier', `\${v('users.user')}`);")
+            .doesNotContain("nlFill(page, 'rememberMe'")
+            .contains("await nlFill(page, 'passcode', process.env.NL_PASSWORD ?? `\${v('users.pwd')}`);  // mot de passe jamais copié")
+            .contains("// POST /app/sso/saml : formulaire envoyé automatiquement par la page (SAMLRequest, RelayState)")
+            .doesNotContain("nlFill(page, 'LoginHint'")
+    }
+
     @Test
     fun `deduces actions from transaction names`() {
         assertThat(PlaywrightGenerator.deduceAction("10_Cliquer sur Envoyer")).isEqualTo("click" to "Envoyer")
@@ -166,7 +250,10 @@ class PlaywrightGeneratorTest {
     @Test
     fun `plays both scripts with Playwright against the recorded site`() {
         val npm = PlaywrightRunner.findNpm()
-        assumeTrue(npm != null, "npm is not installed")
+        // without npm: a runtime prepared from NeoLoad (Node of its Playwright driver + its browsers) also works
+        val runtime = PlaywrightRunner.defaultRuntimeDir()
+        val bare = PlaywrightRunner.findNode(runtime) != null && Files.isRegularFile(runtime.resolve(PlaywrightRunner.PLAYWRIGHT_CLI))
+        assumeTrue(npm != null || bare, "neither npm nor a Playwright runtime prepared without npm")
         val server = server()
         try {
             val dir = project(server.address.port)

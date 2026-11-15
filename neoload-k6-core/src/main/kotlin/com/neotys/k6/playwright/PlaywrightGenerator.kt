@@ -92,6 +92,13 @@ class PlaywrightGenerator {
         /** Long opaque values (ids, nonces, hashes) are never typed by a user. */
         private val RANDOM_VALUE = Regex("[A-Za-z0-9_\\-]{24,}")
         private val TECHNICAL_KEY = Regex("(?i)token|state|handle|nonce|csrf|xsrf|uuid|session|client_?id|redirect|scope|challenge|^id$|_id$|Id$|fingerprint|signature|timestamp|^ts$")
+        /** Login of a sign-in screen (Okta `identifier`, usual form names): typed by the user even inside a technical page. */
+        private val LOGIN_KEY = Regex("(?i)^(identifier|username|user_?name|login|e-?mail|j_username)$")
+        /**
+         * Fields of a form that the page posts by itself (SAML / WS-Federation / OpenID form_post): hidden fields, the
+         * browser sends them without any user action.
+         */
+        private val AUTO_POST_KEY = Regex("(?i)^(SAMLRequest|SAMLResponse|RelayState|wresult|wctx|wa|id_token|code)$")
 
         internal fun str(s: String): String = "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\r", "\\r").replace("\n", "\\n") + "'"
 
@@ -198,6 +205,8 @@ class PlaywrightGenerator {
         val decoderDecls = mutableListOf<String>()
         val pending = ArrayDeque<MutableList<String>>()
         val recordedBase: Path? = o.projectDir?.let { if (it.toString().endsWith(".nlp")) it.parent else it }
+        /** Responses followed later by a NeoLoad redirect request (see UserPath.farRedirectSources). */
+        val farRedirects: Set<String> = up.farRedirectSources()
 
         fun mark(kind: String, name: String, detail: String? = null) { if (o.sourceMap) b.line(SourceMapMarkers.begin(kind, name, detail)) }
         fun end() { if (o.sourceMap) b.line(SourceMapMarkers.end()) }
@@ -213,7 +222,7 @@ class PlaywrightGenerator {
             header.line("import { test, expect } from '@playwright/test';")
             header.line("import { ctx, v, defineVariables, nlStep, nlThink, nlTodo, nlCsv, nlList, nlCounter, NL_ITERATIONS,")
             header.line(if (api) "  nlFetch, nlExpectStatus, nlExtract, nlCheck } from './nl-runtime';"
-                else "  nlWatch, nlExpectResponses, nlClick, nlClickLink, nlFill, nlSubmit, nlSubmitActive } from './nl-runtime';")
+                else "  nlWatch, nlExpectResponses, nlClick, nlClickLink, nlFill, nlSubmit, nlSubmitActive, NL_TODO_WAIT_MS } from './nl-runtime';")
             header.emptyLine()
             if (baseConsts.isNotEmpty()) {
                 if (o.sourceMap) header.line(SourceMapMarkers.begin("pw-config", "Serveurs", "BASE_URL_*"))
@@ -277,7 +286,9 @@ class PlaywrightGenerator {
                     is FileVariable -> {
                         val file = v.path.substringAfterLast('/').substringAfterLast('\\')
                         dataFiles += v.path
-                        h.line("  ${str(v.name)}: nlCsv(${str(file)}, ${str(v.delimiter)}, ${v.isFirstLineHeader}, [${v.columnNames.joinToString(", ") { str(it) }}], ${v.order == FileOrder.RANDOM}),")
+                        // NeoLoad "start from line" N: the first N-1 rows of data are skipped
+                        h.line("  ${str(v.name)}: nlCsv(${str(file)}, ${str(v.delimiter)}, ${v.isFirstLineHeader}, [${v.columnNames.joinToString(", ") { str(it) }}], ${v.order == FileOrder.RANDOM}" +
+                            (if (v.startFromLine > 1) ", ${v.startFromLine}" else "") + "),")
                     }
                     is ListVariable -> h.line("  ${str(v.name)}: nlList([${v.columnNames.joinToString(", ") { str(it) }}], [" +
                         v.rows.joinToString(", ") { row -> "[" + row.joinToString(", ") { str(it) } + "]" } + "], ${v.order == FileOrder.RANDOM}),")
@@ -385,7 +396,7 @@ class PlaywrightGenerator {
                     if (api) {
                         b.comment("JavaScript NeoLoad converti (ctx = variables) : à revoir")
                         b.openBlock("try")
-                        s.script.lines().filter { it.isNotBlank() }.forEach { b.line(it.trim()) }
+                        playwrightJs(s).lines().filter { it.isNotBlank() }.forEach { b.line(it.trim()) }
                         b.closeBlock(" catch (e) { console.warn('JavaScript « ${(s.name ?: "JavaScript").replace("'", "")} » : ' + e); }")
                         warnings += "JavaScript « ${s.name ?: "JavaScript"} » : code k6 repris tel quel, à revoir"
                     } else {
@@ -439,11 +450,22 @@ class PlaywrightGenerator {
 
         fun ms(duration: String) = String.format(Locale.ROOT, "%.0f", ThinkTimeGenerator.parseDuration(duration) * 1000)
 
+        /**
+         * Operand of a NeoLoad condition: `${x}` references, or the bare name of a variable (NeoLoad accepts
+         * `var_nombre_total` without `${}`, the k6 generator treats it the same way), otherwise a literal.
+         */
+        fun operand(s: String): String {
+            val t = s.trim()
+            if (!VAR.containsMatchIn(t) && Regex("[A-Za-z_][A-Za-z0-9_.]*").matches(t) &&
+                (t in extracted || project.variables.any { it.name == t || t.startsWith(it.name + ".") })) return "v(${str(t)})"
+            return tpl(s)
+        }
+
         fun conditions(list: List<Condition>, match: MatchType): String {
             if (list.isEmpty()) return "true"
             return list.joinToString(if (match == MatchType.ALL) " && " else " || ") { c ->
-                val a = tpl(c.operand1)
-                val b2 = tpl(c.operand2 ?: "")
+                val a = operand(c.operand1)
+                val b2 = operand(c.operand2 ?: "")
                 when (c.operator) {
                     ConditionOperator.EQUALS -> "$a === $b2"
                     ConditionOperator.NOT_EQUALS -> "$a !== $b2"
@@ -467,7 +489,11 @@ class PlaywrightGenerator {
         // ------------------------------------------------------------------ transactions
 
         /** A business transaction ("05_Filtrer…", not a page "/login"): the user action it stands for is deduced once. */
-        inner class Frame(val t: Transaction, val business: Boolean) { var acted = false; var deduced = false }
+        inner class Frame(val t: Transaction, val business: Boolean) {
+            var acted = false; var deduced = false
+            /** The user action could not be deduced (nlTodo): nothing will trigger the requests of this transaction. */
+            var todo = false
+        }
         val frames = ArrayDeque<Frame>()
 
         fun transaction(t: Transaction) {
@@ -534,6 +560,7 @@ class PlaywrightGenerator {
                 else -> {
                     b.line("nlTodo(${str("${t.name} : action de l'utilisateur à compléter")});")
                     stats.toConfirm++
+                    businessFrame()?.todo = true
                     warnings += "⚠ ${t.name} : action de l'utilisateur à compléter (déclenche ${kinds.count { it == Kind.API }} appel(s) API)"
                 }
             }
@@ -544,7 +571,8 @@ class PlaywrightGenerator {
             if (list.isEmpty()) return
             b.line("await nlExpectResponses(page, [")
             list.forEach { b.line("  $it,") }
-            b.line("]);")
+            // action to complete: the requests are still reported as not observed, without waiting NL_WAIT_MS for them
+            b.line(if (businessFrame()?.todo == true) "], NL_TODO_WAIT_MS);  // action à compléter : pas d'attente complète" else "]);")
             list.clear()
         }
 
@@ -570,13 +598,24 @@ class PlaywrightGenerator {
         fun apiRequest(r: Request) {
             val headers = r.headers.filter { h ->
                 val n = h.name.lowercase()
-                !n.startsWith(":") && (n !in SKIPPED_HEADERS || (h.value?.contains("\${") == true))
+                !n.startsWith(":") && n != "cookie" && (n !in SKIPPED_HEADERS || (h.value?.contains("\${") == true))
             }
             val opts = mutableListOf<String>()
             if (headers.isNotEmpty()) opts += "headers: { " + headers.joinToString(", ") { str(it.name) + ": " + tpl(it.value ?: "") } + " }"
+            // Recorded Cookie header kept for its variables (same rule as the k6 script): its cookies that still
+            // have the recorded value give way to the ones of the session, a cookie whose value is a variable is
+            // an explicit injection. nlFetch merges them with the cookies of the request context.
+            r.headers.firstOrNull { it.name.equals("cookie", true) && it.value?.contains("\${") == true }?.value?.let { cookie ->
+                val (injected, recorded) = cookie.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+                    .partition { it.substringAfter('=', "").contains("\${") }
+                opts += "cookie: { recorded: ${tpl(recorded.joinToString("; "))}" +
+                    (if (injected.isEmpty()) "" else ", injected: ${tpl(injected.joinToString("; "))}") + " }"
+            }
             if (r.formParams.isNotEmpty()) opts += "data: " + formData(r.formParams)
             else if (!r.body.isNullOrEmpty() && r.method != HttpMethod.GET) opts += "data: " + tpl(r.body)
-            if (r.followsRedirect) opts += "redirect: true"
+            // NeoLoad redirect: Location of the previous response, or of the response named by refererUid
+            if (r.followsRedirect) opts += (r.redirectOfUid?.takeIf { it in farRedirects }?.let { "redirect: ${str(it)}" } ?: "redirect: true")
+            r.uid?.takeIf { it in farRedirects }?.let { opts += "keep: ${str(it)}" }
             val ext = com.neotys.k6.generator.RequestGenerator.extensionOf(r.url)
             if (r.extractors.isEmpty() && ext in STATIC_EXT) opts += "ext: ${str(ext)}"
             val label = "${r.method} ${pathOf(r.url)}"
@@ -664,7 +703,14 @@ class PlaywrightGenerator {
                 Kind.STATIC -> { stats.staticSkipped++; b.line("// ${r.method} ${pathOf(r.url)} : ressource chargée par le navigateur") }
                 Kind.AUTOMATIC -> { stats.automatic++; b.line("// ${r.method} ${pathOf(r.url)} : " + (if (r.followsRedirect) "redirection suivie par le navigateur" else "cadre (iframe) chargé par la page")) }
                 Kind.API -> {
-                    ensureAction()
+                    // sign-in API call (Okta /idp/idx/identify, /challenge/answer…): the login and the password are typed
+                    // by the user even when the transaction is a technical page ("/auth/services/…") with no business name
+                    val credentials = if (r.method == HttpMethod.GET) emptyList()
+                        else userFields(r).filter { (k, _) -> LOGIN_KEY.matches(k) || PASSWORD_KEY.containsMatchIn(k) }
+                    if (credentials.isNotEmpty()) {
+                        fills(r, credentials)
+                        warnings += "⚠ ${r.method} ${pathOf(r.url)} : écran de connexion, ${credentials.size} champ(s) déduit(s) du corps envoyé, à confirmer"
+                    } else ensureAction()
                     stats.apiCalls++
                     b.line("// ${r.method} ${pathOf(r.url)} : appel API attendu")
                     pending.lastOrNull()?.add("[${str(r.method.name)}, ${urlRegex(r.url)}]")
@@ -699,6 +745,13 @@ class PlaywrightGenerator {
 
         fun formSubmit(r: Request, prev: Doc?) {
             val fields = postedFields(r)
+            // SAML / OpenID form posted by the page itself (hidden fields): nothing to type or click, the browser sends it
+            if (fields.any { (k, _) -> AUTO_POST_KEY.matches(k) }) {
+                stats.automatic++
+                b.line("// ${r.method} ${pathOf(r.url)} : formulaire envoyé automatiquement par la page (${fields.map { it.first }.filter { AUTO_POST_KEY.matches(it) }.joinToString(", ")})")
+                pending.lastOrNull()?.add("[${str(r.method.name)}, ${urlRegex(r.url)}]")
+                return
+            }
             val form = prev?.let { findForm(it, r, fields.map { f -> f.first }) }
             if (form == null) {
                 val label = "${r.method} ${pathOf(r.url)}"
@@ -748,6 +801,28 @@ class PlaywrightGenerator {
         }
 
         val extracted: Set<String> by lazy { com.neotys.k6.transform.VariableInliner.collectExtractorNames(up) }
+
+        /**
+         * NeoLoad JavaScript in the conventions of the Playwright runtime, where variables keep their NeoLoad names
+         * (`v('X')` reads, `ctx['X']` holds the values set by scripts and extractors). The k6 conversion of the same
+         * script (`JavaScriptStep.script`) uses k6 identifiers (`ctx.varX`, `${X}` resolved by the k6 generator):
+         * reused as is, the values set here were never seen by the following requests.
+         */
+        fun playwrightJs(s: JavaScriptStep): String {
+            val original = s.originalScript
+            if (original.isNullOrBlank()) {
+                // no NeoLoad source (YAML project): at least turn the `${X}` references into v('X')
+                return s.script.replace(Regex("`\\$\\{([^}`]+)}`")) { "v(${str(it.groupValues[1])})" }
+            }
+            return original
+                .replace(Regex("""context\.variableManager\.getValue\(\s*["']([^"']+)["']\s*\)""")) { "v(${str(it.groupValues[1])})" }
+                .replace(Regex("""context\.variableManager\.setValue\(\s*["']([^"']+)["']\s*,\s*(.+?)\)\s*;""")) {
+                    "ctx[${str(it.groupValues[1])}] = String(${it.groupValues[2].trim()});"
+                }
+                .replace("logger.debug(", "console.log(").replace("logger.info(", "console.log(")
+                .replace("logger.warn(", "console.warn(").replace("logger.error(", "console.error(")
+                .replace(Regex("""new\s+java\.\w+[\s\S]*?\.close\(\);"""), "null; // NOTE: lecture de fichier Java non prise en charge")
+        }
 
         /** NL_PASSWORD, else the NeoLoad variable the recording used (project data, read at run time), never a literal. */
         fun password(recorded: String): String =

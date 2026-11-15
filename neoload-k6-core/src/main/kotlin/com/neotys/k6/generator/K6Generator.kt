@@ -62,7 +62,7 @@ class K6Generator {
             validationTags = validationTags,
             ignoreExtensions = ignoreExtensions.map { it.lowercase().let { e -> if (e.startsWith(".")) e else ".$e" } }.toSet(),
             sapPasswordRef = SapGenerator.passwordColumnRef(userPath, relevantVariables),
-            redirectSources = farRedirectSources(userPath),
+            redirectSources = userPath.farRedirectSources(),
         )
 
         val body = K6ScriptBuilder()
@@ -357,23 +357,6 @@ class K6Generator {
     }
 
     private fun hasHttpRequest(userPath: UserPath): Boolean = userPath.allSteps().any { it is RequestStep }
-
-    /**
-     * A NeoLoad redirect request names the request it redirects from (`refererUid`). When other requests were
-     * recorded in between, "the previous response" is the wrong one: the response of that request is kept.
-     */
-    private fun farRedirectSources(userPath: UserPath): Set<String> {
-        val seen = mutableSetOf<String>()
-        val far = mutableSetOf<String>()
-        var previous: String? = null
-        for (request in userPath.allSteps().filterIsInstance<RequestStep>().map { it.request }) {
-            val source = request.redirectOfUid
-            if (request.followsRedirect && source != null && source != previous && source in seen) far.add(source)
-            request.uid?.let { seen.add(it) }
-            previous = request.uid
-        }
-        return far
-    }
 
     private fun hasCookieHeaderWithVariables(userPath: UserPath): Boolean = userPath.allSteps().any { step ->
         step is RequestStep && step.request.headers.any { it.name.equals("Cookie", ignoreCase = true) && it.value?.contains("\${") == true }

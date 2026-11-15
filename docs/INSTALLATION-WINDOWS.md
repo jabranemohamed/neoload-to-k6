@@ -454,6 +454,25 @@ winget install OpenJS.NodeJS.LTS      # PowerShell administrateur
 
 Puis **relancer NeoLoad** pour qu'il voie le nouveau `PATH`.
 
+### 9.1 Sans Node.js ni droits administrateur (vérifié sur le poste GRDF, 15/11/2026)
+
+Sur le poste GRDF, Node.js n'est pas installé et le proxy Zscaler bloque `nodejs.org` et le serveur de navigateurs de
+Playwright (« bloqué conformément à la politique de sécurité GRDF »). NeoLoad 2026.2 embarque déjà ce qu'il faut : son
+pilote Playwright (`lib\driver-bundle-1.60.0.jar`) contient `node.exe` (Node 24, signé OpenJS Foundation) et
+`playwright-core`, et `browsers\` contient Chromium. Le script suivant prépare le runtime du plugin à partir de NeoLoad ;
+seuls `@playwright/test` et `playwright` (même version, environ 1 Mo) sont téléchargés depuis `registry.npmjs.org`, que
+le proxy autorise, avec contrôle de leur empreinte :
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\playwright-runtime\setup-from-neoload.ps1 -Proxy http://10.146.229.176:80
+```
+
+Le plugin trouve ensuite seul ce runtime : sans npm, il lance `<runtime>\node\node.exe node_modules\@playwright\test\cli.js`
+et pointe `PLAYWRIGHT_BROWSERS_PATH` vers `<NeoLoad>\browsers` (si la révision de Chromium correspond à la version du
+runtime). Le proxy passe par `HTTPS_PROXY` / `NO_PROXY` (variables Windows, section 5), repris par le navigateur et par
+les requêtes du mode API (`NL_PROXY` / `NL_NO_PROXY` pour les surcharger). Les options affichent « Node sans npm ».
+Après une mise à jour de NeoLoad (autre version du pilote), relancer le script.
+
 **npm** : si le champ **npm** des options de la fenêtre est rempli, le rejeu l'utilise tel quel, sans vérification ni
 repli : y saisir le chemin complet de **`npm.cmd`** (ex. `C:\Program Files\nodejs\npm.cmd`, sans `%APPDATA%`, ni `npm`
 sans extension, ni `npm.ps1`), ou le laisser vide. S'il est vide, le plugin cherche `npm.cmd` / `npm.exe` dans chaque
@@ -784,7 +803,9 @@ Le reste vient du code. Points les plus incertains :
   **jamais exécutés** ; seul le binaire macOS équivalent (même code, même k6 v2.3.0) a joué des scripts SAP, en
   simulation. Aucun rejeu contre un vrai SAP. Le binaire 32 bits est compilé sans xk6.
 - Claude Code : lancement par `cmd /c claude.cmd`, `verify.sh` dans Git Bash avec des chemins Windows.
-- Playwright : lancement de `npm.cmd` / `npx.cmd` par `cmd /c`, bouton « Ouvrir la trace ».
+- Playwright : le lancement **sans npm** (Node et Chromium de NeoLoad, section 9.1) est vérifié, fenêtre « Check User
+  Path Playwright » comprise ; restent à vérifier le lancement de `npm.cmd` / `npx.cmd` par `cmd /c` (Node.js installé)
+  et le bouton « Ouvrir la trace ».
 - k6 : la recherche par le `PATH` est vérifiée (`findK6` trouve `%LOCALAPPDATA%\Programs\k6\k6.exe`), ainsi que la
   CLI avec le Java de NeoLoad et `k6 inspect` (v2.4.0) d'un script HTTP exporté ; restent à vérifier : les emplacements
   `C:\Program Files\k6` et WinGet Links, le Check User Path K6 dans NeoLoad, l'arrêt de « Lancer », le tableau de bord web.

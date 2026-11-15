@@ -11,6 +11,11 @@ export const ctx: Record<string, string> = {};
 export const NL_ITERATIONS = Math.max(1, parseInt(process.env.NL_ITERATIONS ?? '1', 10) || 1);
 /** Browser mode: how long to wait for an awaited request, an element or a navigation (NL_WAIT_MS, default 10 minutes). */
 export const NL_WAIT_MS = Math.max(1000, parseInt(process.env.NL_WAIT_MS ?? '600000', 10) || 600_000);
+/**
+ * Wait for the requests of a step whose user action is still to complete (nlTodo): the page may make some of them by
+ * itself (background refresh), the others are reported as not observed without waiting NL_WAIT_MS for each step.
+ */
+export const NL_TODO_WAIT_MS = Math.min(NL_WAIT_MS, Math.max(0, parseInt(process.env.NL_TODO_WAIT_MS ?? '3000', 10) || 3_000));
 
 // ------------------------------------------------------------------ variables
 
@@ -36,8 +41,11 @@ export function v(name: string): string {
   return env ?? '';
 }
 
-/** Rows of a CSV file of data/ (or NL_DATA_DIR); the current row is NL_ROW (default 0), or random. */
-export function nlCsv(file: string, delimiter: string, header: boolean, columns: string[], random = false): (column: string) => string {
+/**
+ * Rows of a CSV file of data/ (or NL_DATA_DIR); the current row is NL_ROW (default 0), or random.
+ * `start` is NeoLoad's "start from line": the first start-1 rows of data are skipped (rows already used).
+ */
+export function nlCsv(file: string, delimiter: string, header: boolean, columns: string[], random = false, start = 1): (column: string) => string {
   let row: string[] | undefined;
   return (column: string) => {
     if (!row) {
@@ -45,7 +53,8 @@ export function nlCsv(file: string, delimiter: string, header: boolean, columns:
       let lines: string[] = [];
       try { lines = fs.readFileSync(path.join(dir, file), 'utf8').split(/\r?\n/).filter(l => l.trim() !== ''); } catch (e) { lines = []; }
       if (header) lines = lines.slice(1);
-      const i = random ? Math.floor(Math.random() * Math.max(1, lines.length)) : parseInt(process.env.NL_ROW ?? '0', 10) || 0;
+      const i = random ? Math.floor(Math.random() * Math.max(1, lines.length))
+        : Math.max(0, start - 1) + (parseInt(process.env.NL_ROW ?? '0', 10) || 0);
       row = lines.length ? lines[i % lines.length].split(delimiter) : [];
     }
     const c = columns.indexOf(column);
@@ -104,6 +113,7 @@ export async function nlThink(ms: number) {
 
 /** Something the conversion could not deduce: noted in the report, the test goes on. */
 export function nlTodo(message: string) {
+  flowBroken = true; // nothing plays the user action: the requests it would trigger are not awaited for NL_WAIT_MS
   test.info().annotations.push({ type: 'à compléter', description: message });
   console.log('[NeoLoad] à compléter : ' + message);
 }
@@ -111,22 +121,68 @@ export function nlTodo(message: string) {
 // ------------------------------------------------------------------ API mode
 
 let last: any;
+/** Responses followed later by a NeoLoad redirect request, by NeoLoad request uid (`keep`). */
+const kept: Record<string, any> = {};
+
+/**
+ * Cookie header of a request whose recorded Cookie header holds NeoLoad variables. Playwright sends no cookie of
+ * the request context when a Cookie header is given: the header is rebuilt here from the cookies injected by
+ * variables, the recorded cookies that the context does not hold, then the cookies of the context (they win over a
+ * recorded value, e.g. the OpenID state cookie whose name was variabilised and whose value is still the recorded one).
+ */
+async function nlCookieHeader(request: any, url: string, cookie: { recorded?: string; injected?: string }): Promise<string> {
+  let jar: any[] = [];
+  try {
+    const u = new URL(url);
+    const now = Date.now() / 1000;
+    jar = ((await request.storageState()).cookies as any[]).filter(c => {
+      const d = String(c.domain ?? '').replace(/^\./, '').toLowerCase();
+      const h = u.hostname.toLowerCase();
+      return (h === d || h.endsWith('.' + d)) && u.pathname.startsWith(c.path || '/')
+        && (!c.secure || u.protocol === 'https:') && (c.expires === undefined || c.expires < 0 || c.expires > now);
+    });
+  } catch (e) { jar = []; }
+  const names = new Set(jar.map(c => c.name));
+  const recorded = String(cookie.recorded ?? '').split(/;\s*/).filter(c => c && !names.has(c.split('=')[0].trim()));
+  return [...(cookie.injected ? [cookie.injected] : []), ...recorded, ...jar.map(c => c.name + '=' + c.value)].join('; ');
+}
 
 /** Replays a recorded NeoLoad request with Playwright's APIRequestContext (no automatic redirects, like NeoLoad). */
-export async function nlFetch(request: any, method: string, url: string, opts: { headers?: Record<string, string>; data?: string; redirect?: boolean; ext?: string } = {}) {
+export async function nlFetch(request: any, method: string, url: string, opts: {
+  headers?: Record<string, string>; data?: string; ext?: string;
+  /** NeoLoad redirect request: true = Location of the previous response, a uid = Location of that kept response. */
+  redirect?: boolean | string;
+  /** Keep the response under this NeoLoad uid: a later redirect request follows it. */
+  keep?: string;
+  cookie?: { recorded?: string; injected?: string };
+} = {}) {
   // static resource ignored by the options (NL_SKIP_EXT=".css,.png,…"), like the Check User Path K6
   if (opts.ext && (process.env.NL_SKIP_EXT ?? '').split(',').includes(opts.ext)) {
     netLog(method, url, -1, 0, 'ignorée');
     return { res: undefined, body: '', headers: '', status: -1 };
   }
-  if (opts.redirect && last) {
-    const loc = last.headers()['location'];
-    if (loc) url = new URL(loc, last.url()).toString();
+  const from = typeof opts.redirect === 'string' ? (kept[opts.redirect] ?? last) : last;
+  if (opts.redirect && from) {
+    const loc = from.headers()['location'];
+    if (loc) url = new URL(loc, from.url()).toString();
+  }
+  let sent = opts.headers;
+  if (opts.cookie) {
+    const cookie = await nlCookieHeader(request, url, opts.cookie);
+    if (cookie) sent = { ...(sent ?? {}), Cookie: cookie };
   }
   const t0 = Date.now();
   let res: any;
+  const send = () => request.fetch(url, { method, headers: sent, data: opts.data, maxRedirects: 0, failOnStatusCode: false, timeout: 60_000 });
   try {
-    res = await request.fetch(url, { method, headers: opts.headers, data: opts.data, maxRedirects: 0, failOnStatusCode: false, timeout: 60_000 });
+    try {
+      res = await send();
+    } catch (e: any) {
+      // a kept-alive connection closed by the server while the request was sent (seen after a long SSO exchange):
+      // an idempotent request is sent again once, as browsers and Go's HTTP client (k6) do
+      if (!/^(GET|HEAD|OPTIONS)$/i.test(method) || !/socket hang up|ECONNRESET|EPIPE/i.test(String(e?.message ?? e))) throw e;
+      res = await send();
+    }
   } catch (e: any) {
     // like NeoLoad: a request in error does not stop the User Path (extractors get their default value)
     netLog(method, url, 0, Date.now() - t0, 'api');
@@ -136,6 +192,7 @@ export async function nlFetch(request: any, method: string, url: string, opts: {
   }
   netLog(method, url, res.status(), Date.now() - t0, 'api');
   last = res;
+  if (opts.keep) kept[opts.keep] = res;
   const body = await res.text().catch(() => '');
   const headers = res.headersArray().map((h: any) => h.name + ': ' + h.value).join('\n');
   return { res, body, headers, status: res.status() };
@@ -232,10 +289,19 @@ export function nlWatch(page: any) {
 const expected = new Map<string, number>();
 
 /**
+ * The user flow is broken: an action could not be played (field / element not found). Until the next action that
+ * succeeds, the following actions and awaited requests only wait NL_TODO_WAIT_MS (they are still reported), instead of
+ * NL_WAIT_MS each: a screen that changed since the recording would otherwise cost NL_WAIT_MS per deduced field.
+ */
+let flowBroken = false;
+const waitMs = () => (flowBroken ? NL_TODO_WAIT_MS : NL_WAIT_MS);
+
+/**
  * Waits until the requests recorded by NeoLoad for this step have been made by the browser (soft failure otherwise).
  * Each pattern is counted: a request expected twice must be seen twice since the beginning of the test.
  */
 export async function nlExpectResponses(page: any, list: [string, RegExp][], timeout = NL_WAIT_MS) {
+  timeout = Math.min(timeout, waitMs());
   const wanted = list.map(([m, re]) => {
     const key = m + ' ' + re.source;
     expected.set(key, (expected.get(key) ?? 0) + 1);
@@ -256,6 +322,7 @@ export async function nlClickLink(page: any, href: string, url: string) {
   } else {
     await page.goto(url);
   }
+  flowBroken = false;
 }
 
 /** Clicks a button / link / text named [label] (deduced from the NeoLoad transaction name: to confirm). */
@@ -270,11 +337,12 @@ export async function nlClick(page: any, label: string) {
   ];
   // wait (up to NL_WAIT_MS) until one of them is visible, then click the first visible one, in order of preference
   const any = candidates.reduce((a: any, c: any) => a.or(c));
-  try { await any.first().waitFor({ state: 'visible', timeout: NL_WAIT_MS }); } catch (e) { /* not found */ }
+  try { await any.first().waitFor({ state: 'visible', timeout: waitMs() }); } catch (e) { /* not found */ }
   for (const c of candidates) {
     const first = c.first();
-    if (await first.isVisible().catch(() => false)) { await first.click(); return; }
+    if (await first.isVisible().catch(() => false)) { await first.click(); flowBroken = false; return; }
   }
+  flowBroken = true;
   expect.soft(false, `Élément « ${label} » introuvable (action déduite du nom de la transaction)`).toBeTruthy();
 }
 
@@ -299,11 +367,14 @@ export async function nlFill(page: any, key: string, value: string) {
   };
   let field = await visible();
   if (!field) {
-    try { await any.first().waitFor({ state: 'visible', timeout: 3_000 }); } catch (e) { await page.keyboard.press('Enter').catch(() => {}); }
-    try { await any.first().waitFor({ state: 'visible', timeout: NL_WAIT_MS }); } catch (e) { /* not found */ }
+    // Enter (validate the previous screen) only on a sign-in screen: on a business screen it could submit a form
+    const signIn = /pass|pwd|passcode|mot.?de.?passe|identifier|user|login|e-?mail/i.test(key);
+    try { await any.first().waitFor({ state: 'visible', timeout: Math.min(3_000, waitMs()) }); } catch (e) { if (signIn) await page.keyboard.press('Enter').catch(() => {}); }
+    try { await any.first().waitFor({ state: 'visible', timeout: waitMs() }); } catch (e) { /* not found */ }
     field = await visible();
   }
-  if (field) { await field.fill(value); return; }
+  if (field) { await field.fill(value); flowBroken = false; return; }
+  flowBroken = true;
   expect.soft(false, `Champ « ${key} » introuvable (déduit du corps de la requête enregistrée)`).toBeTruthy();
 }
 

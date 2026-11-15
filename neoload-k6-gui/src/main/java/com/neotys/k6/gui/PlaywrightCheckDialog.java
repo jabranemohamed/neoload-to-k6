@@ -387,14 +387,21 @@ class PlaywrightCheckDialog extends JDialog {
     private void openTrace() {
         if (result == null || result.getTrace() == null) return;
         String npm = PlaywrightRunner.findNpm(PREFS.get("pw.npm", ""));
-        if (npm == null) return;
+        Path rt = PlaywrightRunner.defaultRuntimeDir();
+        // without npm: the Node of a runtime prepared from NeoLoad runs the Playwright CLI directly
+        String node = npm == null ? PlaywrightRunner.findNode(rt) : null;
+        if (npm == null && node == null) return;
         Path trace = result.getTrace();
         new Thread(() -> {
             try {
-                ProcessBuilder pb = new ProcessBuilder(PlaywrightRunner.Companion.npxOf(npm), "playwright", "show-trace", trace.toString())
-                        .directory(PlaywrightRunner.defaultRuntimeDir().toFile()).redirectErrorStream(true);
-                String dir = new java.io.File(npm).getParent();
+                ProcessBuilder pb = npm != null
+                        ? new ProcessBuilder(PlaywrightRunner.Companion.npxOf(npm), "playwright", "show-trace", trace.toString())
+                        : new ProcessBuilder(node, rt.resolve(PlaywrightRunner.PLAYWRIGHT_CLI).toString(), "show-trace", trace.toString());
+                pb.directory(rt.toFile()).redirectErrorStream(true);
+                String dir = new java.io.File(npm != null ? npm : node).getParent();
                 pb.environment().put("PATH", dir + java.io.File.pathSeparator + pb.environment().getOrDefault("PATH", ""));
+                Path browsers = PlaywrightRunner.installedBrowsers(rt);
+                if (browsers != null) pb.environment().putIfAbsent("PLAYWRIGHT_BROWSERS_PATH", browsers.toString());
                 pb.start();
             } catch (Exception ex) {
                 NeoLoadK6Agent.log("show-trace failed: " + ex);
@@ -442,8 +449,12 @@ class PlaywrightCheckDialog extends JDialog {
         p.add(new JLabel("npm :"));
         p.add(npm);
         String found = PlaywrightRunner.findNpm(null);
-        p.add(new JLabel("<html><span style='color:#777'>npm détecté : " + (found == null ? "aucun (installez Node.js)" : found)
-                + "<br>Runtime : " + PlaywrightRunner.defaultRuntimeDir() + "</span></html>"));
+        String node = found == null ? PlaywrightRunner.findNode(PlaywrightRunner.defaultRuntimeDir()) : null;
+        Path browsers = PlaywrightRunner.installedBrowsers(PlaywrightRunner.defaultRuntimeDir());
+        p.add(new JLabel("<html><span style='color:#777'>npm détecté : "
+                + (found != null ? found : node != null ? "aucun, Node sans npm : " + node : "aucun (installez Node.js)")
+                + "<br>Runtime : " + PlaywrightRunner.defaultRuntimeDir()
+                + (browsers != null ? "<br>Navigateurs : " + browsers : "") + "</span></html>"));
         if (JOptionPane.showConfirmDialog(this, p, "Options du Check User Path Playwright", JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
         PREFS.putBoolean("pw.headed", headed.isSelected());
         PREFS.putBoolean("pw.think", think.isSelected());

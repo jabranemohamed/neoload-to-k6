@@ -133,10 +133,15 @@ class PlaywrightRunner {
         val t0 = System.currentTimeMillis()
         val log = StringBuilder()
         val say = { s: String -> log.append(s).append('\n'); onLog(s) }
-        val npm = options.npm ?: findNpm() ?: throw IllegalStateException(
-            "Node.js / npm introuvable : installez Node.js (https://nodejs.org) ou indiquez le chemin de npm dans les options.")
         val rt = options.runtimeDir
-        ensureRuntime(rt, npm, say)
+        // npm when there is one; otherwise a bare Node executable with a runtime prepared without npm
+        // (workstations where nodejs.org is not reachable: Node and the browsers shipped with NeoLoad are used)
+        val npm = options.npm?.takeIf { it.isNotBlank() } ?: findNpm()
+        val node = if (npm == null) findNode(rt) else null
+        if (npm == null && node == null) throw IllegalStateException(
+            "Node.js / npm introuvable : installez Node.js (https://nodejs.org), indiquez le chemin de npm dans les options, " +
+                "ou préparez le runtime sans npm à partir de NeoLoad (tools/playwright-runtime/setup-from-neoload.ps1).")
+        ensureRuntime(rt, npm, node, say)
 
         val safe = SanitizeName.toFileName(userPathName)
         val gen = PlaywrightGenerator().generate(up, project, PlaywrightGenerator.Options(options.mode, sourceMap = false, projectDir = projectDir))
@@ -157,12 +162,17 @@ class PlaywrightRunner {
         val json = work.resolve("report.json")
         val html = work.resolve("html-report")
 
-        val npx = npxOf(npm)
-        val cmd = listOf(npx, "playwright", "test", rt.relativize(script).toString().replace('\\', '/'), "--config", "playwright.config.ts")
+        val target = listOf("test", rt.relativize(script).toString().replace('\\', '/'), "--config", "playwright.config.ts")
+        val cmd = if (npm != null) listOf(npxOf(npm), "playwright") + target
+            else listOf(node!!, rt.resolve(PLAYWRIGHT_CLI).toString()) + target
         say("$ " + cmd.joinToString(" "))
         val pb = ProcessBuilder(windowsWrap(cmd)).directory(rt.toFile()).redirectErrorStream(true)
         val env = pb.environment()
-        withNodePath(env, npm)
+        withNodePath(env, npm ?: node!!)
+        if (env["PLAYWRIGHT_BROWSERS_PATH"].isNullOrBlank()) installedBrowsers(rt)?.let {
+            env["PLAYWRIGHT_BROWSERS_PATH"] = it.toString()
+            say("Navigateurs Playwright : $it")
+        }
         env.putAll(options.env)
         env["NL_NET_FILE"] = net.toString()
         env["NL_SHOT_DIR"] = work.resolve("shots").toString()
@@ -200,25 +210,36 @@ class PlaywrightRunner {
         return Result(
             userPath = userPathName, mode = options.mode, passed = status == "passed" && errors.isEmpty(), status = status,
             durationMs = System.currentTimeMillis() - t0, error = errors.firstOrNull(), steps = steps, network = network.first,
-            coverage = coverage(up, project, network.first), todos = todos, log = log.toString(), trace = trace?.takeIf { Files.isRegularFile(it) },
+            coverage = coverage(up, project, network.first, options.mode), todos = todos, log = log.toString(), trace = trace?.takeIf { Files.isRegularFile(it) },
             htmlReport = html.resolve("index.html").takeIf { Files.isRegularFile(it) }, script = script, scriptContent = gen.content, workDir = work,
         )
     }
 
-    /** Installs `@playwright/test` and Chromium in the shared runtime directory (once). */
-    fun ensureRuntime(rt: Path, npm: String, say: (String) -> Unit) {
+    /**
+     * Installs `@playwright/test` and Chromium in the shared runtime directory (once), with npm. Without npm
+     * ([node] only), the runtime must already hold `@playwright/test` and browsers must be on the machine
+     * (those shipped with NeoLoad, see [installedBrowsers]): nothing can be downloaded.
+     */
+    fun ensureRuntime(rt: Path, npm: String?, node: String?, say: (String) -> Unit) {
         Files.createDirectories(rt.resolve("tests"))
         if (!Files.isRegularFile(rt.resolve("package.json"))) Files.writeString(rt.resolve("package.json"), packageJson("neoload-playwright-runtime"))
         Files.writeString(rt.resolve("playwright.config.ts"), config())
-        if (!Files.isDirectory(rt.resolve("node_modules/@playwright/test"))) {
+        if (!Files.isRegularFile(rt.resolve(PLAYWRIGHT_CLI))) {
+            if (npm == null) throw IllegalStateException(
+                "@playwright/test est absent de $rt et npm est introuvable : préparez le runtime sans npm à partir de NeoLoad " +
+                    "(tools/playwright-runtime/setup-from-neoload.ps1), ou installez Node.js.")
             say("Installation de @playwright/test dans $rt (une seule fois)…")
             run(listOf(npm, "install", "--no-audit", "--no-fund"), rt, npm, say, 600)
         }
         val marker = rt.resolve(".chromium-installed")
-        if (!Files.isRegularFile(marker)) {
+        if (!Files.isRegularFile(marker) && installedBrowsers(rt) == null && System.getenv("PLAYWRIGHT_BROWSERS_PATH").isNullOrBlank()) {
+            if (npm == null) throw IllegalStateException(
+                "Aucun navigateur pour Playwright : ni Chromium installé par Playwright, ni navigateurs de NeoLoad de la même " +
+                    "version que le runtime (${runtimeVersion(rt) ?: "inconnue"}), et npm est introuvable pour l'installer.")
             say("Installation de Chromium pour Playwright (une seule fois)…")
             if (run(listOf(npxOf(npm), "playwright", "install", "chromium"), rt, npm, say, 900) == 0) Files.writeString(marker, "ok")
         }
+        if (npm == null) say("Playwright lancé sans npm : Node $node, runtime ${runtimeVersion(rt) ?: "?"}")
     }
 
     private fun run(cmd: List<String>, dir: Path, npm: String, say: (String) -> Unit, timeout: Long): Int {
@@ -279,8 +300,13 @@ class PlaywrightRunner {
 
     // ------------------------------------------------------------------ coverage
 
-    /** Each recorded request is looked for in the requests made (same method and path, query ignored, in any order). */
-    fun coverage(up: UserPath, project: NeoLoadProject, network: List<NetEntry>): List<Coverage> {
+    /**
+     * Each recorded request is looked for in the requests made (same method and path, query ignored, in any order).
+     * In browser mode the static files (scripts, styles, fonts, images) are loaded by the page itself: a recorded file
+     * that the page no longer asks for (renamed by a new build of the application, `main.<hash>.js`) is reported as
+     * ignored, not as missing.
+     */
+    fun coverage(up: UserPath, project: NeoLoadProject, network: List<NetEntry>, mode: PlaywrightMode = PlaywrightMode.API): List<Coverage> {
         val used = BooleanArray(network.size)
         val out = mutableListOf<Coverage>()
         fun visit(steps: List<Step>, containers: List<String>) {
@@ -291,7 +317,16 @@ class PlaywrightRunner {
                     val re = pathRegex(path)
                     val i = network.indices.firstOrNull { !used[it] && network[it].method.equals(r.method.name, true) && re.matches(PlaywrightGenerator.pathOf(network[it].url)) }
                     if (i != null) used[i] = true
-                    out += Coverage(out.size, r.method.name, path, containers, r.name ?: r.url, r.recordedStatus, i?.let { network[it] })
+                    val found = i?.let { network[it] } ?: when {
+                        mode == PlaywrightMode.BROWSER && r.method == com.neotys.k6.model.HttpMethod.GET &&
+                            com.neotys.k6.generator.RequestGenerator.extensionOf(r.url) in BROWSER_STATIC_EXT ->
+                            NetEntry(r.method.name, r.url, -1, 0, "ignorée", containers.lastOrNull() ?: "")
+                        // NeoLoad redirect request: replayed at the Location given by the server, which may differ from
+                        // the recorded path (`/v3/` → `/`); its status is checked by the script itself
+                        r.followsRedirect -> NetEntry(r.method.name, r.url, -1, 0, "redirection", containers.lastOrNull() ?: "")
+                        else -> null
+                    }
+                    out += Coverage(out.size, r.method.name, path, containers, r.name ?: r.url, r.recordedStatus, found)
                 }
                 is TransactionStep -> visit(s.transaction.steps, containers + s.transaction.name)
                 is LoopStep -> visit(s.loop.steps, containers)
@@ -353,6 +388,12 @@ class PlaywrightRunner {
 
             // Generated from NeoLoad. Environment: BASE_URL_* (servers), NL_ITERATIONS, NL_THINK=1, NL_PASSWORD, NL_HEADED=1,
             // NL_WAIT_MS (browser mode wait, default 600000 = 10 min), NL_TIMEOUT_MS (whole test, default 4 h).
+            // Proxy: NL_PROXY, else HTTPS_PROXY / HTTP_PROXY, with NL_NO_PROXY / NO_PROXY as the bypass list. The
+            // browser does not read these variables by itself, and neither does the API request context.
+            const nlProxy = process.env.NL_PROXY ?? process.env.HTTPS_PROXY ?? process.env.https_proxy ?? process.env.HTTP_PROXY ?? process.env.http_proxy;
+            const nlNoProxy = (process.env.NL_NO_PROXY ?? process.env.NO_PROXY ?? process.env.no_proxy ?? '')
+              .split(',').map(s => s.trim()).filter(s => s !== '').map(s => s.replace(/^\*\./, '.')).join(',');
+
             export default defineConfig({
               testDir: './tests',
               workers: 1,
@@ -370,6 +411,7 @@ class PlaywrightRunner {
                 locale: 'fr-FR',
                 trace: 'on',
                 screenshot: 'only-on-failure',
+                ...(nlProxy ? { proxy: { server: nlProxy, bypass: nlNoProxy || undefined } } : {}),
               },
             });
         """.trimIndent() + "\n"
@@ -416,6 +458,70 @@ class PlaywrightRunner {
                 if (p.waitFor(5, TimeUnit.SECONDS) && p.exitValue() == 0 && File(out).isFile) return out
             }
             return null
+        }
+
+        /** Files that a page loads by itself: in browser mode a recorded one that is not requested is not a gap. */
+        val BROWSER_STATIC_EXT = setOf(".js", ".mjs", ".css", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico",
+            ".woff", ".woff2", ".ttf", ".otf", ".eot")
+
+        /** Entry point of the test runner inside a runtime directory (used when there is no npx). */
+        const val PLAYWRIGHT_CLI = "node_modules/@playwright/test/cli.js"
+
+        /**
+         * A Node executable without npm: the one of a runtime prepared from NeoLoad (`<runtime>/node`), `NL_NODE`,
+         * the PATH, the usual install directory. NeoLoad ships Node inside its Playwright driver.
+         */
+        @JvmStatic
+        fun findNode(runtime: Path = defaultRuntimeDir()): String? {
+            val name = if (windows) "node.exe" else "node"
+            val c = mutableListOf<String>()
+            c += runtime.resolve("node").resolve(name).toString()
+            System.getenv("NL_NODE")?.takeIf { it.isNotBlank() }?.let { c += it }
+            System.getenv("PATH")?.split(File.pathSeparator)?.forEach { d -> c += File(d, name).path }
+            c += if (windows) listOf("C:\\Program Files\\nodejs\\node.exe") else listOf("/opt/homebrew/bin/node", "/usr/local/bin/node", "/usr/bin/node")
+            return c.firstOrNull { File(it).isFile }
+        }
+
+        /** Version of `playwright-core` in the runtime ("1.60.0"), null when it is not installed. */
+        fun runtimeVersion(runtime: Path): String? = runCatching {
+            ObjectMapper().readTree(runtime.resolve("node_modules/playwright-core/package.json").toFile()).path("version").asText().ifEmpty { null }
+        }.getOrNull()
+
+        /**
+         * Browsers already on the machine that the runtime can use when Playwright has not downloaded its own:
+         * the `browsers` directory of a NeoLoad installation, if it holds the Chromium revision that this version
+         * of Playwright expects (NeoLoad ships the browsers of its own Playwright driver). Null when Playwright's
+         * default directory already has a Chromium, or when nothing fits.
+         */
+        @JvmStatic
+        fun installedBrowsers(runtime: Path = defaultRuntimeDir()): Path? {
+            val home = System.getProperty("user.home")
+            val default = when {
+                windows -> Paths.get(System.getenv("LOCALAPPDATA") ?: "$home\\AppData\\Local", "ms-playwright")
+                System.getProperty("os.name").lowercase().contains("mac") -> Paths.get(home, "Library", "Caches", "ms-playwright")
+                else -> Paths.get(home, ".cache", "ms-playwright")
+            }
+            fun chromiumOf(dir: Path): List<String> = dir.toFile().list { _, n -> n.startsWith("chromium-") }?.toList().orEmpty()
+            if (chromiumOf(default).isNotEmpty()) return null
+            val expected = runCatching { Files.readString(runtime.resolve("node_modules/playwright-core/browsers.json")) }.getOrNull() ?: return null
+            return neoLoadHomes().map { it.resolve("browsers") }.firstOrNull { dir ->
+                chromiumOf(dir).any { name -> Regex("\"revision\"\\s*:\\s*\"${Regex.escape(name.removePrefix("chromium-"))}\"").containsMatchIn(expected) }
+            }
+        }
+
+        /** NeoLoad installations: the one this plugin runs in, `NEOLOAD_HOME`, then the usual directories (newest first). */
+        private fun neoLoadHomes(): List<Path> {
+            val homes = ArrayList<Path>()
+            runCatching {
+                val jar = Paths.get(PlaywrightRunner::class.java.protectionDomain.codeSource.location.toURI())
+                jar.parent?.parent?.let { homes.add(it) } // <NeoLoad>/extlib/neoload-k6-gui.jar
+            }
+            System.getenv("NEOLOAD_HOME")?.takeIf { it.isNotBlank() }?.let { homes.add(Paths.get(it)) }
+            val roots = if (windows) listOf(Paths.get(System.getenv("LOCALAPPDATA") ?: "", "Programs"), Paths.get("C:\\Program Files"))
+                else listOf(Paths.get("/Applications"), Paths.get(System.getProperty("user.home"), "Applications"))
+            for (root in roots) root.toFile().listFiles { f -> f.isDirectory && f.name.startsWith("NeoLoad") }
+                ?.sortedByDescending { it.name }?.forEach { homes.add(it.toPath()) }
+            return homes.filter { Files.isDirectory(it.resolve("browsers")) }.distinct()
         }
 
         fun npxOf(npm: String): String {

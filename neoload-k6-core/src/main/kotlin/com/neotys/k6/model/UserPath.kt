@@ -35,3 +35,21 @@ enum class UserSession {
 /** Every step of the User Path (Init, Actions, End, nested containers included), in execution order. */
 fun UserPath.allSteps(): Sequence<Step> =
     flattenSteps(init?.steps.orEmpty()) + flattenSteps(actions.steps) + flattenSteps(end?.steps.orEmpty())
+
+/**
+ * uids of the requests whose response is followed by a NeoLoad redirect request that does not come right after
+ * them. A redirect request names the request it redirects from (`refererUid`): when the browser sent other
+ * requests in between at recording time, "the previous response" is the wrong one and that response must be kept.
+ */
+fun UserPath.farRedirectSources(): Set<String> {
+    val seen = mutableSetOf<String>()
+    val far = mutableSetOf<String>()
+    var previous: String? = null
+    for (request in allSteps().filterIsInstance<RequestStep>().map { it.request }) {
+        val source = request.redirectOfUid
+        if (request.followsRedirect && source != null && source != previous && source in seen) far.add(source)
+        request.uid?.let { seen.add(it) }
+        previous = request.uid
+    }
+    return far
+}
