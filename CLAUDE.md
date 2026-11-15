@@ -808,7 +808,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 78 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
+# 79 tests couvrent : conditions (littéral / nom de variable nu), parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
 # connexion SSO SAML (formulaire postType 1 rejoué depuis ses paramètres, entités HTML numériques, en-tête Cookie variabilisé, redirection par refererUid ; vrai k6 + serveur local),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
 # comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel), WebSocket (serveur WS local + vrai k6)
@@ -974,6 +974,11 @@ données (`offset`) était ignorée (TR47 : 4 écarts → 1 une fois corrigée) 
 Les 26 autres parcours ont été validés **avant** ces deux corrections, donc avec la première ligne de leurs fichiers
 de données. Ces rejeux créent de **vraies demandes** en recette (MES, MHS, coupure, réclamation…) : une seule itération
 par parcours, ne pas relancer la série sans demande.
+**Réserve sur cette validation k6** : elle a été faite avant la correction des conditions (même jour, démo TR01) : une
+condition comparée à un mot (`${var_est_recevable} == true`, `contains interlocuteur`) devenait `ctx.true` /
+`ctx.interlocuteur` (indéfinis), donc k6 sautait une branche de TR01 à TR07, TR14 et TR15 (souvent la création de la
+demande) sans aucun écart visible. Depuis la correction, TR01 joue 58 requêtes (dont `POST /demandes/externe` → 201)
+au lieu de 38 ; les 8 autres n'ont pas été rejoués en k6.
 
 Campagne complète du 14/11/2026 sur les 10 parcours SMK (un rejeu par moteur) : k6 et Playwright API donnent les mêmes
 résultats, sans écart dû à la conversion (CDT01 Navigation / Navigation_IA 100 %, Connexion et CDT03 100 % hors CSS
@@ -1039,6 +1044,9 @@ ses nœuds requête rendent `[name=…;path=…;uid=…]` par `convertValueToTex
   `Request.formParams` ; `Request.recordedBody` = formulaire brut enregistré, montré à Claude dans
   `enregistrement/NNN.txt` et repris par `stripExtractors` (départ « sans corrélation »). Limite connue : les littéraux
   sont encodés en UTF-8 quel que soit `postCharset`.
+- Opérandes de condition (If, While) : `${x}` = variable ; un nom nu n'est une variable que s'il est connu (extracteur,
+  `setValue` JS, variable du projet ou `Fichier.Colonne`, résultat SQL : `VariableInliner.isKnown`), sinon c'est un
+  littéral (`true`, `OK`, `MES`). k6 (`FlowControlGenerator.resolveOperand`) et Playwright (`operand`) suivent la même règle.
 - Extracteurs : `matchNumber="0"` = occurrence aléatoire, `template` `$1$-$2$`, `valueCustomEncoded` + `<jsDecoder>`,
   `extractFromVarName`, recherche dans le corps **et** les en-têtes ; colonnes de variable fichier placées selon `number`.
 - Variables : codes lus dans la bibliothèque que NeoLoad embarque (`lib/neoload-writer-*.jar`, `VariableWriter`,

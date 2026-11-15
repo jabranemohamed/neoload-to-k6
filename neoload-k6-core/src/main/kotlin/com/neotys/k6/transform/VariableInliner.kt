@@ -94,6 +94,17 @@ class VariableInliner(
     }
 
     /**
+     * True when [name], written without `${}`, designates a variable: extracted or set by JavaScript in the User
+     * Path, declared in the project (or one of its columns `File.Column`), or an SQL result.
+     */
+    fun isKnown(name: String): Boolean {
+        if (name in extractorNames || name in variableMap) return true
+        val dot = name.indexOf('.')
+        if (dot > 0 && variableMap[name.substring(0, dot)].let { it is FileVariable || it is ListVariable }) return true
+        return sqlResultNames.any { name == it || name.startsWith("${it}_") }
+    }
+
+    /**
      * Checks if a string contains any variable references.
      */
     fun hasVariables(input: String): Boolean = varPattern.containsMatchIn(input)

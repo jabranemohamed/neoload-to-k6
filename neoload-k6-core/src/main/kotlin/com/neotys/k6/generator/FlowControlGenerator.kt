@@ -1,7 +1,6 @@
 package com.neotys.k6.generator
 
 import com.neotys.k6.model.*
-import com.neotys.k6.transform.SanitizeName
 
 /**
  * Generates K6 code for flow control structures:
@@ -132,21 +131,19 @@ object FlowControlGenerator {
     }
 
     /**
-     * Resolves an operand that may contain ${variable} references.
+     * Resolves an operand that may contain ${variable} references. NeoLoad also accepts the bare name of a
+     * variable (`var_nombre_total > 0`), resolved like `${var_nombre_total}`; any other word is a literal:
+     * `${var_est_recevable} == true` compares with the text `true` (turning it into `ctx.true`, undefined,
+     * meant the branch was never played).
      */
     private fun resolveOperand(operand: String, context: GeneratorContext): String {
         val resolved = context.variableInliner.resolveString(operand)
-        return if (resolved.hasVariables) {
-            resolved.toJsLiteral()
-        } else {
-            // Check if it looks like a variable reference without ${}
-            val varName = SanitizeName.toJsIdentifier(operand)
-            if (operand.matches(Regex("[a-zA-Z_][a-zA-Z0-9_]*"))) {
-                "ctx.$varName"
-            } else {
-                "'${escapeJs(operand)}'"
-            }
+        if (resolved.hasVariables) return resolved.toJsLiteral()
+        val name = operand.trim()
+        if (name.matches(Regex("[a-zA-Z_][a-zA-Z0-9_.]*")) && context.variableInliner.isKnown(name)) {
+            return context.variableInliner.resolveString("\${$name}").toJsLiteral()
         }
+        return "'${escapeJs(operand)}'"
     }
 
     private fun escapeJs(s: String): String = s
