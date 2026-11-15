@@ -173,7 +173,7 @@ class K6ScenarioRunnerTest {
             assertThat(tx.minMs).isLessThanOrEqualTo(tx.p50Ms)
             assertThat(tx.p50Ms).isLessThanOrEqualTo(tx.p95Ms)
             assertThat(tx.p95Ms).isLessThanOrEqualTo(tx.maxMs)
-            assertThat(K6RunResults.log(results, saved.id)).contains("k6 run")
+            assertThat(K6RunResults.log(results, saved.id)).containsPattern("k6(\\.exe)? run") // k6.exe under Windows
             assertThat(K6RunResults.transactionSeries(results, saved.id, "01 - Home")).isNotEmpty()
             assertThat(K6RunResults.html(saved)).contains("01 - Home").contains("<svg").contains("Résultat k6 — Local")
             assertThat(K6RunResults.rename(results, saved.id, "Run de référence").label).isEqualTo("Run de référence")

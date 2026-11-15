@@ -68,6 +68,11 @@ data class GeneratorContext(
     val sapConnections: MutableMap<String, String> = mutableMapOf(),
     /** `${File.password}` column used for SAP password fields encrypted in NeoLoad (null: __ENV only) */
     val sapPasswordRef: String? = null,
+    /**
+     * uids of the requests whose response is followed by a NeoLoad redirect request that does not come right
+     * after them: their response is kept in `__nlRef[uid]` (the other redirects use `__nlLast`).
+     */
+    val redirectSources: Set<String> = emptySet(),
 )
 
 /**

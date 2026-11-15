@@ -843,8 +843,16 @@ class NeoLoadXmlParser {
 
         // <parameter>: form body of a POST/PUT/PATCH (postType 1), URL parameters for any other request
         val params = mutableListOf<Pair<String, String>>()
+        val paramDefs = mutableListOf<FormParam>()
         forEachChildElement(el, "parameter") { paramEl ->
             params.add(paramEl.getAttribute("name") to paramEl.getAttribute("value"))
+            paramDefs.add(FormParam(
+                name = paramEl.getAttribute("name"),
+                value = paramEl.getAttribute("value"),
+                encodeName = paramEl.getAttribute("encodeName") != "false",
+                encodeValue = paramEl.getAttribute("encodeValue") != "false",
+                separator = if (paramEl.hasAttribute("separator")) paramEl.getAttribute("separator") else "=",
+            ))
         }
 
         // <urlPostParameter>: URL parameters of a request that has a body (POST/PUT…), e.g. ?sentry_key=…
@@ -865,10 +873,11 @@ class NeoLoadXmlParser {
             path
         }
 
-        // Build form body from the form parameters
-        val finalBody = body ?: if (formParams.isNotEmpty()) {
-            formParams.joinToString("&") { "${it.first}=${it.second}" }
-        } else null
+        // Form request (postType 1): NeoLoad builds the body from its <parameter> elements, which carry the
+        // variables (`SAMLRequest=${Var_SAMLRequest}`). A <binaryPostContentBase64> next to them is only the
+        // recorded raw form, with the values of the recording: replaying it would send stale values.
+        val formBody = formParams.isNotEmpty() && (el.getAttribute("postType") == "1" || body == null)
+        val finalBody = if (formBody) formParams.joinToString("&") { "${it.first}=${it.second}" } else body
 
         // Extractors
         val extractors = mutableListOf<Extractor>()
@@ -895,6 +904,9 @@ class NeoLoadXmlParser {
             uid = el.getAttribute("uid").ifEmpty { null },
             extractors = extractors,
             assertions = assertions,
+            formParams = if (formBody) paramDefs else emptyList(),
+            redirectOfUid = if (el.getAttribute("actionType") == "2") el.getAttribute("refererUid").ifEmpty { null } else null,
+            recordedBody = if (formBody) body else null,
         ))
     }
 

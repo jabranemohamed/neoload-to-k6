@@ -149,7 +149,8 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
             if (r.followsRedirect) sb.append("(requête de redirection NeoLoad : son URL vient de l'en-tête Location de la réponse précédente)\n")
             sb.append("\n## Requête enregistrée\n").append(r.method).append(' ').append(url).append('\n')
             r.headers.forEach { h -> sb.append(h.name).append(": ").append(maskHeader(h.name, h.value ?: "", options.maskSecrets)).append('\n') }
-            r.body?.let { sb.append('\n').append(if (options.maskSecrets) maskBody(it) else it).append('\n') }
+            // a form request replayed from its parameters: the recorded raw form holds the recorded values
+            (r.recordedBody ?: r.body)?.let { sb.append('\n').append(if (options.maskSecrets) maskBody(it) else it).append('\n') }
             sb.append("\n## Réponse enregistrée (statut ").append(r.recordedStatus ?: "?").append(")\n")
             r.recordedResponseHeaders?.let { h ->
                 h.replace("\r", "").lines().forEach { line ->
@@ -428,7 +429,10 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
         fun stripExtractors(userPath: UserPath): UserPath {
             fun strip(steps: List<Step>): List<Step> = steps.map { s ->
                 when (s) {
-                    is RequestStep -> RequestStep(s.request.copy(extractors = emptyList()))
+                    // without the NeoLoad correlation, a form request starts from its recorded raw form again
+                    is RequestStep -> RequestStep(s.request.recordedBody?.let { raw ->
+                        s.request.copy(extractors = emptyList(), body = raw, formParams = emptyList())
+                    } ?: s.request.copy(extractors = emptyList()))
                     is TransactionStep -> TransactionStep(s.transaction.copy(steps = strip(s.transaction.steps)))
                     is LoopStep -> LoopStep(s.loop.copy(steps = strip(s.loop.steps)))
                     is WhileStep -> WhileStep(s.whileLoop.copy(steps = strip(s.whileLoop.steps)))

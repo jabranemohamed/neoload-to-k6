@@ -137,6 +137,145 @@ class K6ValidatorTest {
         }
     }
 
+    /**
+     * The browser sent other requests between a redirecting response and the request that follows it: the
+     * NeoLoad redirect request names the response it comes from (`refererUid`), which is not the previous one.
+     */
+    @Test
+    fun `a NeoLoad redirect request follows the response named by its refererUid, not the previous one`() {
+        val k6 = K6Validator.findK6()
+        assumeTrue(k6 != null, "k6 is not installed")
+
+        val fresh = "live-" + System.nanoTime()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/refresh") { ex ->
+            ex.responseHeaders.add("Location", "/info?error_code=$fresh")
+            ex.sendResponseHeaders(302, -1); ex.close()
+        }
+        server.createContext("/other") { ex -> ex.sendResponseHeaders(200, -1); ex.close() }
+        server.createContext("/info") { ex ->
+            ex.sendResponseHeaders(if (ex.requestURI.query == "error_code=$fresh") 200 else 404, -1); ex.close()
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val dir = tempDir.resolve("FarRedirect")
+            Files.createDirectories(dir)
+            dir.resolve("FarRedirect.nlp").writeText("project.name=FarRedirect\n")
+            dir.resolve("repository.xml").writeText("""
+                <?xml version="1.0" encoding="UTF-8"?>
+                <repository>
+                  <http-server hostname="127.0.0.1" port="$port" ssl="false" uid="local"/>
+                  <http-server hostname="elsewhere.invalid" port="443" ssl="true" uid="recorded"/>
+                  <virtual-user errorPolicy="DO_NOTHING" failedAssertionPolicy="DO_NOTHING" type="LEGACY" uid="Far">
+                    <init-container element-number="1" execution-type="0" weightsEnabled="false"/>
+                    <actions-container element-number="1" execution-type="0" weightsEnabled="false">
+                      <weighted-embedded-action uid="r1"/>
+                      <weighted-embedded-action uid="r2"/>
+                      <weighted-embedded-action uid="r3"/>
+                      <weighted-embedded-action uid="r4"/>
+                    </actions-container>
+                    <end-container element-number="1" execution-type="0" weightsEnabled="false"/>
+                  </virtual-user>
+                  <http-action actionType="1" method="GET" name="/refresh" path="/refresh" serverUid="local" uid="r1" followRedirects="false" recordedResponseCode="302"/>
+                  <http-action actionType="1" method="GET" name="/other" path="/other" serverUid="local" uid="r2" recordedResponseCode="200"/>
+                  <http-action actionType="1" method="GET" name="/other2" path="/other" serverUid="local" uid="r3" recordedResponseCode="200"/>
+                  <http-action actionType="2" method="GET" name="/info" path="/info?error_code=RECORDED" refererUid="r1" serverUid="recorded" uid="r4" followRedirects="false" recordedResponseCode="200"/>
+                </repository>
+            """.trimIndent())
+
+            val result = K6Validator().validate(dir, "Far", k6!!, workDir = tempDir.resolve("work-far"), timeoutSeconds = 120)
+
+            assertThat(result.loads).withFailMessage(result.log).isTrue()
+            assertThat(result.traces.map { it.url to it.status }).withFailMessage(result.log).containsExactly(
+                "http://127.0.0.1:$port/refresh" to 302,
+                "http://127.0.0.1:$port/other" to 200,
+                "http://127.0.0.1:$port/other" to 200,
+                "http://127.0.0.1:$port/info?error_code=$fresh" to 200,
+            )
+            assertThat(result.success).withFailMessage(result.log).isTrue()
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    /**
+     * SAML post of an Okta login, as recorded by NeoLoad: a form request (postType 1) keeps the recorded raw
+     * form next to its parameters, the hidden fields of the page use numeric HTML entities, and the recorded
+     * Cookie header was kept because the name of one cookie holds a variable.
+     */
+    @Test
+    fun `form parameters, numeric HTML entities and a recorded Cookie header are replayed like NeoLoad does`() {
+        val k6 = K6Validator.findK6()
+        assumeTrue(k6 != null, "k6 is not installed")
+
+        val seen = java.util.concurrent.ConcurrentHashMap<String, String>()
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/idp") { ex ->
+            ex.responseHeaders.add("Set-Cookie", "state_s1=LIVE; Path=/")
+            val html = ("<form><input name=\"SAMLRequest\" type=\"hidden\" value=\"AB&#x2b;CD&#x2f;EF&#x3d;&#61;\"/>" +
+                "<input name=\"RelayState\" type=\"hidden\" value=\"&#x25;2Fauthorize&#x25;3Fk&#x25;3Dv&amp;x\"/></form>").toByteArray()
+            ex.sendResponseHeaders(200, html.size.toLong())
+            ex.responseBody.use { it.write(html) }
+        }
+        server.createContext("/sso/saml") { ex ->
+            seen["body"] = String(ex.requestBody.readAllBytes())
+            seen["cookie"] = ex.requestHeaders.getFirst("Cookie") ?: ""
+            ex.sendResponseHeaders(200, -1); ex.close()
+        }
+        server.start()
+        try {
+            val port = server.address.port
+            val recorded = java.util.Base64.getEncoder().encodeToString("SAMLRequest=RECORDED&RelayState=RECORDED&LoginHint=bob".toByteArray())
+            val dir = tempDir.resolve("Saml")
+            Files.createDirectories(dir)
+            dir.resolve("Saml.nlp").writeText("project.name=Saml\n")
+            dir.resolve("repository.xml").writeText("""
+                <?xml version="1.0" encoding="UTF-8"?>
+                <repository>
+                  <http-server hostname="127.0.0.1" port="$port" ssl="false" uid="local"/>
+                  <variable-constant constantValue="alice" name="NlLoginHint" order="1" policy="1" range="2" uid="v1"/>
+                  <variable-constant constantValue="s1" name="NlState" order="1" policy="1" range="2" uid="v2"/>
+                  <virtual-user errorPolicy="DO_NOTHING" failedAssertionPolicy="DO_NOTHING" type="LEGACY" uid="SAML">
+                    <init-container element-number="1" execution-type="0" weightsEnabled="false"/>
+                    <actions-container element-number="1" execution-type="0" weightsEnabled="false">
+                      <weighted-embedded-action uid="r1"/>
+                      <weighted-embedded-action uid="r2"/>
+                    </actions-container>
+                    <end-container element-number="1" execution-type="0" weightsEnabled="false"/>
+                  </virtual-user>
+                  <http-action actionType="1" method="GET" name="/idp" path="/idp" serverUid="local" uid="r1" recordedResponseCode="200">
+                    <variable-extractor name="Var_SAMLRequest" uid="e1" extractType="5" regExp="&quot;SAMLRequest&quot; type=&quot;hidden&quot; value=&quot;(.*?)&quot;" matchNumber="1" defaultValue="NONE" valueHtmlEncoded="true"/>
+                    <variable-extractor name="Var_RelayState" uid="e2" extractType="5" regExp="&quot;RelayState&quot; type=&quot;hidden&quot; value=&quot;(.*?)&quot;" matchNumber="1" defaultValue="NONE" valueHtmlEncoded="true"/>
+                  </http-action>
+                  <http-action actionType="1" method="POST" name="/sso/saml" path="/sso/saml" postType="1" serverUid="local" uid="r2" recordedResponseCode="200">
+                    <binaryPostContentBase64><![CDATA[$recorded]]></binaryPostContentBase64>
+                    <parameter encodeName="true" encodeValue="true" name="SAMLRequest" value="${'$'}{Var_SAMLRequest}" valueMode="USE_VALUE"/>
+                    <parameter encodeName="true" encodeValue="true" name="RelayState" value="${'$'}{Var_RelayState}" valueMode="USE_VALUE"/>
+                    <parameter encodeName="true" encodeValue="true" name="LoginHint" value="${'$'}{NlLoginHint}" valueMode="USE_VALUE"/>
+                    <parameter encodeName="true" encodeValue="true" name="lang" value="fr/FR" valueMode="USE_VALUE"/>
+                    <parameter encodeName="true" encodeValue="true" name="mix" value="a b/${'$'}{NlState}'s" valueMode="USE_VALUE"/>
+                    <parameter encodeName="true" encodeValue="false" name="raw" value="a/b" valueMode="USE_VALUE"/>
+                    <header name="Content-Type" value="application/x-www-form-urlencoded"/>
+                    <header name="Cookie" value="state_${'$'}{NlState}=RECORDED; other=1; tok=${'$'}{NlLoginHint}"/>
+                  </http-action>
+                </repository>
+            """.trimIndent())
+
+            val result = K6Validator().validate(dir, "SAML", k6!!, workDir = tempDir.resolve("work-saml"), timeoutSeconds = 120)
+
+            assertThat(result.success).withFailMessage(result.log).isTrue()
+            // the parameters are sent, not the recorded raw form; entities decoded once, then URL-encoded
+            assertThat(seen["body"]).withFailMessage(result.log)
+                .isEqualTo("SAMLRequest=AB%2BCD%2FEF%3D%3D&RelayState=%252Fauthorize%253Fk%253Dv%26x&LoginHint=alice&lang=fr%2FFR&mix=a+b%2Fs1%27s&raw=a/b")
+            // the cookie held by the jar is sent once, with its live value; the other recorded cookie is kept,
+            // and a cookie whose value is a variable (explicit injection) is always sent
+            assertThat(seen["cookie"]).contains("state_s1=LIVE").contains("other=1").contains("tok=alice").doesNotContain("RECORDED")
+        } finally {
+            server.stop(0)
+        }
+    }
+
     @Test
     fun `validates a user path with the real k6 binary against a local server`() {
         val k6 = K6Validator.findK6()

@@ -115,6 +115,9 @@ class NeoLoadXmlParserTest {
             "/login" to "req=r1&client_id=c1",
             "/upload.csv?X-Amz-Date=20261022T151146Z" to null,
         )
+        // only the form request keeps its parameters apart (they are URL-encoded when the k6 body is built)
+        assertThat(requests.map { r -> r.formParams.map { it.name } }).containsExactly(
+            emptyList(), emptyList(), listOf("req", "client_id"), emptyList())
     }
 
     @Test

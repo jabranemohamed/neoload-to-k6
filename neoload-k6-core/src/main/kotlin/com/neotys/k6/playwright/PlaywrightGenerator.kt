@@ -117,6 +117,27 @@ class PlaywrightGenerator {
 
         private fun escTpl(s: String) = s.replace("\\", "\\\\").replace("`", "\\`").replace("\${", "\\\${").replace("\r", "\\r").replace("\n", "\\n")
 
+        /**
+         * Body of a NeoLoad form request, built from its parameters like the k6 script (RequestGenerator.buildFormBody):
+         * NeoLoad keeps names and values decoded, literals are URL-encoded here and variables at run time.
+         */
+        internal fun formData(params: List<com.neotys.k6.model.FormParam>): String {
+            fun part(s: String, encode: Boolean): String {
+                val sb = StringBuilder()
+                var last = 0
+                fun literal(t: String) { sb.append(escTpl(if (encode) java.net.URLEncoder.encode(t, Charsets.UTF_8) else t)) }
+                for (m in VAR.findAll(s)) {
+                    literal(s.substring(last, m.range.first))
+                    val ref = "v(" + str(m.groupValues[1]) + ")"
+                    sb.append("\${").append(if (encode) "encodeURIComponent($ref)" else ref).append("}")
+                    last = m.range.last + 1
+                }
+                literal(s.substring(last))
+                return sb.toString()
+            }
+            return "`" + params.joinToString("&") { part(it.name, it.encodeName) + it.separator + part(it.value, it.encodeValue) } + "`"
+        }
+
         /** Environment variable overriding a NeoLoad variable: `NL_` + name (never `USER`, `PATH`… of the system). */
         internal fun envName(name: String) = "NL_" + name.replace(Regex("[^A-Za-z0-9]"), "_").uppercase(Locale.ROOT)
 
@@ -553,7 +574,8 @@ class PlaywrightGenerator {
             }
             val opts = mutableListOf<String>()
             if (headers.isNotEmpty()) opts += "headers: { " + headers.joinToString(", ") { str(it.name) + ": " + tpl(it.value ?: "") } + " }"
-            if (!r.body.isNullOrEmpty() && r.method != HttpMethod.GET) opts += "data: " + tpl(r.body)
+            if (r.formParams.isNotEmpty()) opts += "data: " + formData(r.formParams)
+            else if (!r.body.isNullOrEmpty() && r.method != HttpMethod.GET) opts += "data: " + tpl(r.body)
             if (r.followsRedirect) opts += "redirect: true"
             val ext = com.neotys.k6.generator.RequestGenerator.extensionOf(r.url)
             if (r.extractors.isEmpty() && ext in STATIC_EXT) opts += "ext: ${str(ext)}"
@@ -744,6 +766,8 @@ class PlaywrightGenerator {
         }
 
         fun postedFields(r: Request): List<Pair<String, String>> {
+            // form request: NeoLoad keeps the fields decoded, nothing to split or decode
+            if (r.formParams.isNotEmpty()) return r.formParams.map { it.name to it.value }
             val body = r.body?.trim() ?: return emptyList()
             if (body.startsWith("{")) {
                 return runCatching {

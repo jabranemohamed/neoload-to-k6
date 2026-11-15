@@ -82,7 +82,10 @@ final class K6ResultsTabInjector {
         NeoLoadK6Agent.log("✅ K6 results tab inserted: " + titles(tp));
     }
 
-    /** The Results sub-navigation: tabs such as "Test Summary", "Values", "Graphs", "Logs". */
+    /**
+     * The Results sub-navigation. English: Test Summary, Values, Graphs, …, Logs, Details ;
+     * French (NeoLoad 2026.2): Synthèse du test, Valeurs, Graphiques, Erreurs, Alertes, Logs, Détails.
+     */
     private static JTabbedPane findResultsTabbedPane(Container root) {
         List<JTabbedPane> panes = new ArrayList<>();
         collect(root, panes);
@@ -101,7 +104,7 @@ final class K6ResultsTabInjector {
             String t = plain(tp.getTitleAt(i)).toLowerCase();
             if (t.equals("values") || t.equals("valeurs")) values = true;
             if (t.equals("graphs") || t.equals("graphiques")) graphs = true;
-            if (t.contains("summary") || t.contains("résumé")) summary = true;
+            if (t.contains("summary") || t.contains("résumé") || t.contains("synthèse")) summary = true;
         }
         return values && graphs && summary;
     }

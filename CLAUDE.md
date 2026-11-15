@@ -567,10 +567,11 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 | HTTP Request | `http.get()` / `http.post()` / `http.request()` |
 | Headers | `COMMON_HEADERS` + `Object.assign()` |
 | Extracteur JSONPath | `response.json('path')` |
-| Extracteur Regexp | `match()` sur le corps + les en-têtes de réponse (ou sur une variable si « extraire depuis une variable »), gabarit `$1$-$2$`, décodeurs HTML / URL / JavaScript (`jsDecoder`, fonction `decode()` intégrée) |
-| Requête de redirection (`actionType="2"`) | URL prise dans l'en-tête `Location` de la réponse précédente (`nlRedirectUrl(__nlLast, <URL enregistrée>)`) : les `code`/`state` OAuth ne sont pas rejoués figés |
+| Extracteur Regexp | `match()` sur le corps + les en-têtes de réponse (ou sur une variable si « extraire depuis une variable »), gabarit `$1$-$2$`, décodeurs HTML (entités nommées **et numériques** `&#x2b;` / `&#61;`, `&amp;` en dernier) / URL / JavaScript (`jsDecoder`, fonction `decode()` intégrée) |
+| Requête de redirection (`actionType="2"`) | URL prise dans l'en-tête `Location` de la réponse précédente (`nlRedirectUrl(__nlLast, <URL enregistrée>)`) : les `code`/`state` OAuth ne sont pas rejoués figés. Si `refererUid` désigne une requête qui n'est pas celle juste avant (le navigateur en a intercalé d'autres à l'enregistrement), sa réponse est gardée dans `__nlRef['<uid>']` et c'est elle qui est suivie |
 | Paramètres de requête | `parameter` = paramètres d'URL (GET, OPTIONS…) ou corps de formulaire (POST/PUT/PATCH) ; `urlPostParameter` = paramètres d'URL d'une requête avec corps (ex. `?sentry_key=`, URL S3 présignées) |
-| En-têtes `Cookie`, `Host`, `Content-Length` enregistrés | Non rejoués (sauf s'ils contiennent une variable) : le cookie jar k6 gère la session comme NeoLoad, `Host`/`Content-Length` sont recalculés depuis l'URL et le corps (indispensable quand une redirection change d'hôte) |
+| Requête de formulaire (`postType="1"`) | Corps construit depuis les `<parameter>` (`Request.formParams`), noms et valeurs encodés en URL comme NeoLoad (`encodeName` / `encodeValue`) : littéraux à la génération, variables par `encodeURIComponent` à l'exécution. Le `<binaryPostContentBase64>` voisin n'est que le formulaire brut **enregistré** : il n'est pas rejoué (sinon `SAMLRequest`, `LoginHint`… gardent les valeurs de l'enregistrement) |
+| En-têtes `Cookie`, `Host`, `Content-Length` enregistrés | Non rejoués (sauf s'ils contiennent une variable) : le cookie jar k6 gère la session comme NeoLoad, `Host`/`Content-Length` sont recalculés depuis l'URL et le corps (indispensable quand une redirection change d'hôte). Un en-tête `Cookie` gardé pour ses variables passe par `nlCookie(url, enregistrés, injectés)` : ses cookies dont la valeur est restée celle de l'enregistrement ne sont pas renvoyés si le cookie jar les a déjà pour cette URL (**le jar l'emporte**), sinon k6 envoie les deux et le serveur lit d'abord la valeur périmée (cookie d'état OpenID `mod_auth_openidc_state_${state}=<valeur enregistrée>`) ; un cookie dont la **valeur** est une variable est une injection voulue, toujours envoyée. L'URL est évaluée une seule fois (`__nlUrl`) |
 | Extracteur XPath | TODO commenté + `k6/html` |
 | Assertion contains | `check(res, { 'name': r => r.body.includes('x') })` |
 | Assertion status | `check(res, { 'name': r => r.status === 200 })` |
@@ -774,7 +775,8 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 74 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
+# 76 tests couvrent : parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
+# connexion SSO SAML (formulaire postType 1 rejoué depuis ses paramètres, entités HTML numériques, en-tête Cookie variabilisé, redirection par refererUid ; vrai k6 + serveur local),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
 # comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel), WebSocket (serveur WS local + vrai k6)
 # SapGeneratorTest rejoue un script SAP en simulation et fait un Check User Path K6 SAP si K6_SAPGUI=<k6 construit avec xk6-sapgui>
@@ -855,6 +857,14 @@ reconstruire les JAR et les recopier dans `dist/` avant de committer.
   Tests : `ClaudeCorrelationTest` sauté sous Windows ; tests k6 sautés sans k6 ; `PlaywrightGeneratorTest` installe
   vraiment Playwright + Chromium si npm est trouvé (proxy npm nécessaire) ; `SapGeneratorTest` passe
   `SAPGUI_MODE=simulate` (sinon, sous Windows, l'extension piloterait le vrai SAP GUI).
+- **Vérifié le 15/11/2026 sur le poste GRDF** (Windows 11, pas de droits administrateur) : le build et les tests
+  passent avec le **JDK 21 embarqué par PhpStorm** (`C:/Program Files/JetBrains/PhpStorm 2025.3.3/jbr`, il a
+  `jdk.compiler` ; le `jre` de NeoLoad non, et le JBR d'IntelliJ 2026.2 est un Java 25) et, dans
+  `%USERPROFILE%\.gradle\gradle.properties` : `org.gradle.java.home`, le proxy Zscaler (`systemProp.http(s).proxyHost=10.146.229.176`,
+  port 80) et `systemProp.javax.net.ssl.trustStoreType=Windows-ROOT` (Zscaler inspecte le TLS : sans cela, « PKIX path
+  building failed »). Le poste définit `NoDefaultCurrentDirectoryInExePath=1` : depuis `cmd`, appeler
+  `.\gradlew.bat` ou son chemin complet (`gradlew.bat` seul « n'est pas reconnu »). Le dépôt étant sous OneDrive, le
+  build a été fait sur une copie (`robocopy /MIR` vers `%TEMP%\neoload-k6-build\repo`, sans `build`, `.gradle`, `dist`).
 - **Fins de ligne** : `.gitattributes` force LF pour les sources ; `gradlew.bat` reste en CRLF ; `*.exe` binaire.
 - **Cycle GUI** (NeoLoad dans `C:\Program Files\NeoLoad 2026.2\`, ligne `-javaagent:<chemin absolu du JAR>` à la fin
   de `bin\NeoLoadGUI.vmoptions`) : fermer NeoLoad (`taskkill /IM NeoLoadGUI.exe` sans `/F`, nom du processus à
@@ -909,6 +919,18 @@ donne **32 erreurs attendues** (16 parcours PFO × `var_redirect_code` / `var_re
 14 autres parcours : incohérence du projet NeoLoad) ; `k6 run --vus 1 --iterations 1` de chaque script généré sert de
 test de fumée (hôtes `*.grdf.net` injoignables hors réseau GRDF, donc `http_req_failed` attendu sur le poste macOS).
 
+Authentification seule sur Vega_26_1_globale (poste GRDF, 15/11/2026, recette `h2-portail*.grdf.net` + Okta
+`grdfrecette.okta-emea.com` / `mon-compte-conception.grdf.fr`) : les **30 parcours TR01 à TR51 qui ont une connexion**
+(16 PFO, conteneur partagé `ET00_LOGIN`, 25 requêtes ; 14 PDI, `ET00_LOGIN_PDI`, 20 ou 21 requêtes) sont conformes,
+**689 requêtes sur 689**, toutes les variables de connexion extraites. Outil : `tools\auth-check\` (export en mode
+vérification, `default` coupé après `nlInit()`, `K6Validator.checkScript` ; arrêt de la série si Okta répond 401 sur
+`/idp/idx/`). Avant les corrections du 15/11/2026 : 18 / 25 sur PFO (Okta refusait le mot de passe, `errors.E0000004`,
+car le corps SAML enregistré portait le `LoginHint` de l'enregistrement) et 20 / 21 sur PDI. Écart attendu, dû à la
+recette : `/v3/assets/version.json` et `liens-utils.json` répondent 301 (déplacés vers `/assets/`). Les deux erreurs
+`var_redirect_code` / `var_redirect_state` des parcours PFO sont sans effet au rejeu : la requête qui les porte est une
+redirection (`actionType="2"`), son URL vient de l'en-tête `Location`. Ces parcours font de **vraies connexions** avec
+la première ligne de `jdd_users_pfo.csv` / `jdd_users_pdi.csv`.
+
 Campagne complète du 14/11/2026 sur les 10 parcours SMK (un rejeu par moteur) : k6 et Playwright API donnent les mêmes
 résultats, sans écart dû à la conversion (CDT01 Navigation / Navigation_IA 100 %, Connexion et CDT03 100 % hors CSS
 renommés, CDT02 Estimation : `Segments.ID`, CDT04 : jeton OAuth figé / URL S3 présignées, CDT05 : « Missing required tag
@@ -959,7 +981,20 @@ ses nœuds requête rendent `[name=…;path=…;uid=…]` par `convertValueToTex
   (`recorded-responses/res_…`) ; `responseHeaders` = ligne de statut + en-têtes enregistrés.
 - `parameter` = paramètres d'URL, sauf POST/PUT/PATCH avec corps de formulaire ; `urlPostParameter` = paramètres
   d'URL d'une requête avec corps.
-- En-têtes `Cookie`, `Host`, `Content-Length` enregistrés : jamais rejoués (NeoLoad les recalcule).
+- `postType` : 1 = formulaire (corps = les `<parameter>`, valeurs **décodées** dans le XML et encodées à l'envoi ;
+  `recordRawValue` = valeur brute enregistrée, `binaryPostContentBase64` = formulaire brut enregistré, à ne pas
+  rejouer), 3 = binaire, 4 = texte (`textPostContent`), 6 = sans corps.
+- `refererUid` d'une requête `actionType="2"` = uid de la requête dont elle suit la redirection (pas toujours la
+  précédente).
+- En-têtes `Cookie`, `Host`, `Content-Length` enregistrés : jamais rejoués (NeoLoad les recalcule) ; un `Cookie`
+  variabilisé garde les **valeurs enregistrées** de ses autres cookies : le cookie jar doit l'emporter.
+- Décodeur HTML d'un extracteur (`valueHtmlEncoded`) : toutes les entités, y compris numériques (Okta écrit
+  `&#x2b;`, `&#x3d;`, `&#x25;` dans les champs cachés de ses formulaires SAML).
+- `Request.body` d'une requête de formulaire = `nom=valeur&…` **non encodé** (audit des variables) ; le k6
+  (`RequestGenerator.buildFormBody`) et Playwright (`PlaywrightGenerator.formData`, `postedFields`) partent de
+  `Request.formParams` ; `Request.recordedBody` = formulaire brut enregistré, montré à Claude dans
+  `enregistrement/NNN.txt` et repris par `stripExtractors` (départ « sans corrélation »). Limite connue : les littéraux
+  sont encodés en UTF-8 quel que soit `postCharset`.
 - Extracteurs : `matchNumber="0"` = occurrence aléatoire, `template` `$1$-$2$`, `valueCustomEncoded` + `<jsDecoder>`,
   `extractFromVarName`, recherche dans le corps **et** les en-têtes ; colonnes de variable fichier placées selon `number`.
 - Le Check User Path de NeoLoad ne joue pas les think times et compare au statut enregistré : le Check User Path K6 fait

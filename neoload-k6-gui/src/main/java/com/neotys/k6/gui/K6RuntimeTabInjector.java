@@ -83,7 +83,10 @@ final class K6RuntimeTabInjector {
         NeoLoadK6Agent.log("✅ K6 runtime tab inserted: " + tabTitles(tp));
     }
 
-    /** The Runtime sub-navigation: a JTabbedPane whose tabs start with "Runtime" / "Scenarios". */
+    /**
+     * The Runtime sub-navigation. English: Scenarios, Runtime Overview, …, Runtime Users ;
+     * French (NeoLoad 2026.2): Scénarios, Surveillance globale, Graphiques, Erreurs, Alertes, Surveillance utilisateurs.
+     */
     private static JTabbedPane findRuntimeTabbedPane(Container root) {
         List<JTabbedPane> panes = new ArrayList<>();
         collect(root, JTabbedPane.class, panes);
@@ -101,7 +104,7 @@ final class K6RuntimeTabInjector {
         boolean scenarios = false;
         for (int i = 0; i < tp.getTabCount(); i++) {
             String t = plain(tp.getTitleAt(i));
-            if (t.startsWith("Runtime") || t.startsWith("Exécution")) runtime++;
+            if (t.startsWith("Runtime") || t.startsWith("Exécution") || t.startsWith("Surveillance")) runtime++;
             if (t.equalsIgnoreCase("Scenarios") || t.equalsIgnoreCase("Scénarios")) scenarios = true;
         }
         return scenarios && runtime >= 2;
@@ -212,6 +215,8 @@ final class K6RuntimeTabInjector {
         }
         if (c.equals("view-runtime") || c.equals("view-design") || c.equals("view-results")) {
             String wanted = c.equals("view-runtime") ? "Runtime" : c.equals("view-design") ? "Design" : "Results";
+            // NeoLoad names its view buttons whatever the language (French: Conception / Exécution / Résultats)
+            String buttonName = "viewButton-" + (c.equals("view-runtime") ? "runtime" : c.equals("view-design") ? "design" : "analysis");
             List<JComponent> comps = new ArrayList<>();
             collect(frame.getContentPane(), JComponent.class, comps);
             List<String> seen = new ArrayList<>();
@@ -219,7 +224,7 @@ final class K6RuntimeTabInjector {
                 if (!comp.isShowing()) continue;
                 String text = comp instanceof AbstractButton ? ((AbstractButton) comp).getText()
                         : comp instanceof JLabel ? ((JLabel) comp).getText() : null;
-                boolean match = text != null && plain(text).equalsIgnoreCase(wanted);
+                boolean match = (text != null && plain(text).equalsIgnoreCase(wanted)) || buttonName.equals(comp.getName());
                 if (!match) {
                     String[] alt = { comp.getName(), comp.getToolTipText(),
                             comp.getAccessibleContext() == null ? null : comp.getAccessibleContext().getAccessibleName() };

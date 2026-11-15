@@ -39,13 +39,23 @@ object RequestGenerator {
         // Split URL and query params for encoding
         val recordedUrlJsExpr = buildUrlExpression(urlExpr, context)
         // NeoLoad redirect request: the URL is the Location of the previous response (recorded URL as fallback)
+        val farSource = request.redirectOfUid?.takeIf { it in context.redirectSources }
         val urlJsExpr = if (request.followsRedirect && context.trackLastResponse) {
-            builder.comment("NeoLoad redirect: follows the Location of the previous response")
-            "nlRedirectUrl(__nlLast, $recordedUrlJsExpr)"
+            if (farSource != null) {
+                // other requests were recorded between the redirecting response and this request
+                builder.comment("NeoLoad redirect: follows the Location of the response it redirects from (not the previous one)")
+                "nlRedirectUrl(__nlRef['$farSource'] || __nlLast, $recordedUrlJsExpr)"
+            } else {
+                builder.comment("NeoLoad redirect: follows the Location of the previous response")
+                "nlRedirectUrl(__nlLast, $recordedUrlJsExpr)"
+            }
         } else recordedUrlJsExpr
 
-        // Build params object
-        val params = buildParams(request, context)
+        // Build params object. A Cookie header kept for its variables needs the URL to ask the cookie jar:
+        // the URL is evaluated once, into __nlUrl (it may call a counter or a JavaScript variable).
+        val cookieWithVariables = request.headers.any { it.name.equals("Cookie", ignoreCase = true) && it.value?.contains("\${") == true }
+        val params = buildParams(request, context, if (cookieWithVariables) "__nlUrl" else urlJsExpr)
+        val callUrl = if (cookieWithVariables) "(__nlUrl = $urlJsExpr)" else urlJsExpr
 
         // Build body
         val bodyExpr = buildBody(request, context)
@@ -62,9 +72,9 @@ object RequestGenerator {
             HttpMethod.GET, HttpMethod.HEAD, HttpMethod.OPTIONS -> {
                 val methodName = request.method.name.lowercase()
                 if (params != null) {
-                    builder.line("${assign}http.$methodName($urlJsExpr, $params);")
+                    builder.line("${assign}http.$methodName($callUrl, $params);")
                 } else {
-                    builder.line("${assign}http.$methodName($urlJsExpr);")
+                    builder.line("${assign}http.$methodName($callUrl);")
                 }
             }
 
@@ -72,13 +82,13 @@ object RequestGenerator {
                 val methodName = request.method.name.lowercase()
                 when {
                     bodyExpr != null && params != null ->
-                        builder.line("${assign}http.$methodName($urlJsExpr, $bodyExpr, $params);")
+                        builder.line("${assign}http.$methodName($callUrl, $bodyExpr, $params);")
                     bodyExpr != null ->
-                        builder.line("${assign}http.$methodName($urlJsExpr, $bodyExpr);")
+                        builder.line("${assign}http.$methodName($callUrl, $bodyExpr);")
                     params != null ->
-                        builder.line("${assign}http.$methodName($urlJsExpr, null, $params);")
+                        builder.line("${assign}http.$methodName($callUrl, null, $params);")
                     else ->
-                        builder.line("${assign}http.$methodName($urlJsExpr);")
+                        builder.line("${assign}http.$methodName($callUrl);")
                 }
             }
 
@@ -86,15 +96,20 @@ object RequestGenerator {
                 val method = request.method.name
                 when {
                     bodyExpr != null && params != null ->
-                        builder.line("${assign}http.request('$method', $urlJsExpr, $bodyExpr, $params);")
+                        builder.line("${assign}http.request('$method', $callUrl, $bodyExpr, $params);")
                     bodyExpr != null ->
-                        builder.line("${assign}http.request('$method', $urlJsExpr, $bodyExpr);")
+                        builder.line("${assign}http.request('$method', $callUrl, $bodyExpr);")
                     params != null ->
-                        builder.line("${assign}http.request('$method', $urlJsExpr, null, $params);")
+                        builder.line("${assign}http.request('$method', $callUrl, null, $params);")
                     else ->
-                        builder.line("${assign}http.request('$method', $urlJsExpr);")
+                        builder.line("${assign}http.request('$method', $callUrl);")
                 }
             }
+        }
+
+        // Response followed later by a NeoLoad redirect request (see K6Generator.farRedirectSources)
+        if (context.trackLastResponse && request.uid != null && request.uid in context.redirectSources) {
+            builder.line("__nlRef['${request.uid}'] = __nlLast;")
         }
 
         // Generate extractors
@@ -163,7 +178,7 @@ object RequestGenerator {
      * Builds the K6 params object (headers, timeout, redirects, tags).
      * Skips headers that are already in COMMON_HEADERS.
      */
-    private fun buildParams(request: Request, context: GeneratorContext): String? {
+    private fun buildParams(request: Request, context: GeneratorContext, urlJsExpr: String): String? {
         val parts = mutableListOf<String>()
         val hasCommonHeaders = context.commonHeaders.isNotEmpty()
 
@@ -185,6 +200,19 @@ object RequestGenerator {
                     return@mapNotNull null // Already in COMMON_HEADERS
                 }
 
+                // Recorded Cookie header kept for its variables. Its cookies whose value is still the recorded
+                // one are dropped at run time when the jar already holds them for this URL: sent twice, the
+                // stale value would come first and win on the server, e.g.
+                // `mod_auth_openidc_state_${state}=<recorded value>`. A cookie whose value is a variable is an
+                // explicit injection: it is always sent.
+                if (header.name.equals("Cookie", ignoreCase = true)) {
+                    val cookies = value.split(';').map { it.trim() }.filter { it.isNotEmpty() }
+                    val (injected, recorded) = cookies.partition { it.substringAfter('=', "").contains("\${") }
+                    val recordedJs = context.variableInliner.resolveString(recorded.joinToString("; ")).toJsLiteral()
+                    val injectedJs = if (injected.isEmpty()) ""
+                        else ", " + context.variableInliner.resolveString(injected.joinToString("; ")).toJsLiteral()
+                    return@mapNotNull "'${header.name}': nlCookie($urlJsExpr, $recordedJs$injectedJs)"
+                }
                 val resolved = context.variableInliner.resolveString(value)
                 "'${header.name}': ${resolved.toJsLiteral()}"
             }
@@ -244,6 +272,7 @@ object RequestGenerator {
      * Builds the request body expression.
      */
     private fun buildBody(request: Request, context: GeneratorContext): String? {
+        if (request.formParams.isNotEmpty()) return buildFormBody(request.formParams, context)
         val body = request.body ?: return null
 
         return when (request.bodyType) {
@@ -274,6 +303,46 @@ object RequestGenerator {
                 resolved.toJsLiteral()
             }
         }
+    }
+
+    /**
+     * Body of a NeoLoad form request, built from its parameters. NeoLoad stores names and values decoded and
+     * URL-encodes them when it sends the request (`encodeName` / `encodeValue`): literals are encoded here,
+     * variables at run time (`encodeURIComponent`), so that an extracted base64 value (`+`, `/`, `=`) or a
+     * value that is already percent-encoded (`%2F…` sent as `%252F…`) reaches the server unchanged.
+     */
+    private fun buildFormBody(params: List<FormParam>, context: GeneratorContext): String {
+        var dynamic = false
+        // each piece is either literal text or one `${js expression}` placeholder of the final template literal.
+        // No nested template literal: a value mixing text and variables is split, its text encoded here and each
+        // variable at run time (ScriptOptimizer does not follow `${…}` nesting and would rewrite quoted text in it).
+        val pieces = mutableListOf<Pair<String, Boolean>>()
+        val reference = Regex("\\$\\{([^}]+)}")
+        fun literal(text: String, encode: Boolean) {
+            if (text.isNotEmpty()) pieces.add((if (encode) java.net.URLEncoder.encode(text, Charsets.UTF_8) else text) to false)
+        }
+        fun add(text: String, encode: Boolean) {
+            var last = 0
+            for (m in reference.findAll(text)) {
+                literal(text.substring(last, m.range.first), encode)
+                // resolveVariable returns `${expression}` (and reports a reference that nothing defines)
+                val expr = context.variableInliner.resolveVariable(m.groupValues[1]).removePrefix("\${").removeSuffix("}")
+                pieces.add((if (encode) "\${encodeURIComponent($expr)}" else "\${$expr}") to true)
+                dynamic = true
+                last = m.range.last + 1
+            }
+            literal(text.substring(last), encode)
+        }
+        params.forEachIndexed { i, p ->
+            if (i > 0) pieces.add("&" to false)
+            add(p.name, p.encodeName)
+            pieces.add(p.separator to false)
+            add(p.value, p.encodeValue)
+        }
+        return if (!dynamic) "'${escapeJs(pieces.joinToString("") { it.first })}'"
+        else "`" + pieces.joinToString("") { (text, js) ->
+            if (js) text else text.replace("\\", "\\\\").replace("`", "\\`").replace("\${", "\\\${")
+        } + "`"
     }
 
     /**

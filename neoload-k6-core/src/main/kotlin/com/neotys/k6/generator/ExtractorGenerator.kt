@@ -51,7 +51,13 @@ object ExtractorGenerator {
 
             // Apply decode if specified
             when (ext.decode) {
-                DecodeType.HTML -> builder.line("ctx.$varName = ctx.$varName ? ctx.$varName.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '\"') : ctx.$varName;")
+                // NeoLoad's HTML decoder handles numeric entities too: Okta writes `&#x2b;`, `&#x3d;`, `&#x25;` in
+                // the hidden fields of its SAML forms. One pass, so that nothing is decoded twice (`&#38;lt;`
+                // gives `&lt;`); an entity that is not a code point is left as it is.
+                DecodeType.HTML -> builder.line("ctx.$varName = ctx.$varName ? String(ctx.$varName)" +
+                    ".replace(/&(#[xX][0-9a-fA-F]+|#\\d+|lt|gt|quot|apos|amp);/g, (m, e) => e[0] !== '#' ? { lt: '<', gt: '>', quot: '\"', apos: \"'\", amp: '&' }[e]" +
+                    " : ((c) => (c <= 0x10FFFF ? String.fromCodePoint(c) : m))(/^#x/i.test(e) ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10)))" +
+                    " : ctx.$varName;")
                 DecodeType.URL -> builder.line("ctx.$varName = ctx.$varName ? decodeURIComponent(ctx.$varName) : ctx.$varName;")
                 DecodeType.CUSTOM -> {
                     // NeoLoad custom decoder: `function decode(encodedValue) {...}` applied to the extracted value

@@ -4,10 +4,11 @@ Guide complet pour installer et utiliser le plugin NeoLoad → k6 sur un poste W
 NeoLoad, k6, SAP GUI, Kafka / SQL, Playwright, Claude Code, ligne de commande, compilation depuis les sources,
 mise à jour, désinstallation et dépannage.
 
-> **Rien n'a encore été exécuté sur un vrai poste Windows.** Le plugin a été développé et vérifié sur macOS ; les
+> **Seule l'installation du plugin (section 4) a été vérifiée sur un vrai poste Windows** (15/11/2026, Windows 11,
+> NeoLoad 2026.2 en français installé dans le profil). Le reste a été développé et vérifié sur macOS ; les
 > chemins, variables, messages et ordres de recherche de ce guide ont été relevés dans le code, puis relus contre le
 > code. Les points les plus incertains sont marqués « à vérifier » et listés à la
-> [fin du guide](#16-points-non-encore-vérifiés-sous-windows) : corriger ce guide au premier passage sur un poste Windows.
+> [fin du guide](#16-points-non-encore-vérifiés-sous-windows) : corriger ce guide au fil des essais sur un poste Windows.
 
 Les commandes sont écrites pour **PowerShell**. Dans ce guide NeoLoad est installé dans
 `C:\Program Files\NeoLoad 2026.2` et le dépôt cloné dans `C:\outils\neoload-to-k6` : adapter les chemins.
@@ -121,6 +122,11 @@ autoriser par le support du poste si besoin.
    Copy-Item C:\outils\neoload-to-k6\dist\neoload-k6-gui.jar "C:\Program Files\NeoLoad 2026.2\extlib\neoload-k6-gui.jar"
    ```
 
+Si NeoLoad est installé **dans le profil** (`%LOCALAPPDATA%\Programs\NeoLoad 2026.2`, installation « pour moi
+uniquement »), aucun droit administrateur n'est nécessaire, ni pour la copie ni pour `NeoLoadGUI.vmoptions` : adapter
+le chemin dans les commandes de cette section. Si le JAR vient d'une archive ZIP téléchargée, le débloquer après la
+copie (`Unblock-File`).
+
 Le plugin ne dépend pas de `extlib` : un autre dossier convient, à condition d'indiquer ce chemin dans la ligne
 `-javaagent` ci-dessous. Le dossier du JAR sert aussi, après `%USERPROFILE%\.neotys\`, à chercher `k6-sapgui.exe` puis
 `k6-sapgui-x86.exe`, et de dernier recours si k6 n'est pas installé. **Ne pas faire pointer `-javaagent` vers le
@@ -131,7 +137,7 @@ côte à côte (le 64 bits serait toujours pris, voir section 7).
 
 Ouvrir `C:\Program Files\NeoLoad 2026.2\bin\NeoLoadGUI.vmoptions` avec le Bloc-notes lancé **en administrateur** et
 ajouter **à la fin, sur une ligne seule**, le chemin absolu du JAR, sans guillemets même s'il contient des espaces
-(à vérifier : c'est la forme qui fonctionne sur macOS) :
+(vérifié sous Windows ; le fichier est en fins de ligne LF, sans saut de ligne final : ajouter d'abord un saut de ligne) :
 
 ```
 -javaagent:C:\Program Files\NeoLoad 2026.2\extlib\neoload-k6-gui.jar
@@ -151,7 +157,8 @@ de démarrer**. Corriger ou retirer la ligne dans ce cas.
 
 ### 4.3 Relancer NeoLoad et vérifier
 
-Relancer NeoLoad depuis le menu Démarrer et ouvrir un projet. On doit voir :
+Relancer NeoLoad depuis le menu Démarrer et ouvrir un projet (ou en ligne de commande, vérifié :
+`& "<NeoLoad>\bin\NeoLoadGUI.exe" -project "C:\chemin\MonProjet.nlp"`). On doit voir :
 
 - dans **Outils** (ou **Tools**) : « Exporter vers K6... » et « Analyser les résultats avec Claude... » ;
 - dans le menu du clic droit d'un parcours : « Exporter vers K6... » et « Créer le script k6 avec Claude (corrélation)… » ;
@@ -247,6 +254,18 @@ winget install k6 --source winget      # PowerShell administrateur ; installe C:
 # fermer et rouvrir PowerShell, puis :
 k6 version
 ```
+
+**Sans droits administrateur** (vérifié le 15/11/2026 avec k6 v2.4.0 ; le paquet winget est un MSI qui demande une
+élévation, et winget n'utilise pas `HTTPS_PROXY`) : télécharger `k6-v<version>-windows-amd64.zip` depuis
+<https://github.com/grafana/k6/releases>, contrôler son empreinte avec `k6-v<version>-checksums.txt`, extraire `k6.exe`
+dans `%LOCALAPPDATA%\Programs\k6\` et ajouter ce dossier au `PATH` **utilisateur** :
+
+```powershell
+curl.exe -L --ssl-revoke-best-effort -x http://proxy:port -o k6.zip https://github.com/grafana/k6/releases/download/v2.4.0/k6-v2.4.0-windows-amd64.zip
+(Get-FileHash k6.zip -Algorithm SHA256).Hash      # à comparer à k6-v2.4.0-checksums.txt
+```
+
+(`--ssl-revoke-best-effort` : derrière un proxy qui inspecte le TLS, curl échoue sinon avec `CRYPT_E_REVOCATION_OFFLINE`.)
 
 Relancer ensuite NeoLoad. Ordre de recherche du binaire par le plugin :
 
@@ -616,6 +635,11 @@ Seulement pour modifier le plugin ; sinon les JAR de `dist\` suffisent.
    systemProp.http.nonProxyHosts=localhost|127.0.0.1
    ```
 
+   Derrière un proxy qui inspecte le TLS (Zscaler), ajouter `systemProp.javax.net.ssl.trustStoreType=Windows-ROOT` :
+   Gradle utilise alors les autorités de confiance de Windows, sans toucher au `cacerts` du JDK (vérifié). Si un
+   IDE JetBrains est installé, son dossier `jbr` peut servir de JDK 21 à condition d'être un Java 21 (lire son
+   fichier `release`).
+
    Hôtes à autoriser : `services.gradle.org`, puis `github.com` et `release-assets.githubusercontent.com` (la
    distribution Gradle 8.10 y est redirigée ; téléchargée une fois), `plugins.gradle.org` et
    `plugins-artifacts.gradle.org` (plugins Kotlin et Shadow), `repo.maven.apache.org`, `oss.sonatype.org` (dépôt déclaré
@@ -744,18 +768,32 @@ ne peut pas être supprimé, la commande est rejouée toutes les 2 s.
 
 ## 16. Points non encore vérifiés sous Windows
 
-Rien n'a encore été exécuté sur un vrai poste Windows : tout ce guide vient du code. Points les plus incertains :
+**Vérifié le 15/11/2026** (Windows 11, NeoLoad 2026.2 en français dans `%LOCALAPPDATA%\Programs\NeoLoad 2026.2`) :
+ligne `-javaagent` sans guillemets avec un chemin contenant des espaces ; `bin\NeoLoadGUI.vmoptions` ; Java embarqué
+`jre\bin\java.exe` (OpenJDK 21.0.11 ; son `javac.exe` ne fonctionne pas, module `jdk.compiler` absent) ; menu Outils ;
+onglets de Conception, d'Exécution et de Résultats (les deux derniers après correction : en français, les onglets de
+NeoLoad s'appellent « Surveillance globale / utilisateurs » et « Synthèse du test ») ; détection du projet ouvert
+(projets récents dans `%APPDATA%\Neotys\NeoLoad\v2026.2\conf\`) ; canal de debug (`capture`, `dumpwin`, `nlclick`) ;
+fermeture propre par `CloseMainWindow()` ; relance avec `-project`.
 
-- Installation du plugin : ligne `-javaagent` sans guillemets avec un chemin contenant des espaces, emplacement de
-  `NeoLoadGUI.vmoptions` et du Java embarqué par NeoLoad, détection du projet ouvert sous Windows.
+Le reste vient du code. Points les plus incertains :
+
+- Commandes de debug `view-design` / `view-runtime` / `view-results` : corrigées pour NeoLoad en français (boutons
+  `viewButton-design` / `-runtime` / `-analysis`) mais pas rejouées projet ouvert ; `nlclick Exécution` fonctionne.
 - SAP GUI : `k6-sapgui.exe` (64 bits) et `k6-sapgui-x86.exe` (32 bits) ont été compilés de façon croisée sur macOS et
   **jamais exécutés** ; seul le binaire macOS équivalent (même code, même k6 v2.3.0) a joué des scripts SAP, en
   simulation. Aucun rejeu contre un vrai SAP. Le binaire 32 bits est compilé sans xk6.
 - Claude Code : lancement par `cmd /c claude.cmd`, `verify.sh` dans Git Bash avec des chemins Windows.
 - Playwright : lancement de `npm.cmd` / `npx.cmd` par `cmd /c`, bouton « Ouvrir la trace ».
-- k6 : recherche (`C:\Program Files\k6`, WinGet Links), arrêt de « Lancer », tableau de bord web.
+- k6 : la recherche par le `PATH` est vérifiée (`findK6` trouve `%LOCALAPPDATA%\Programs\k6\k6.exe`), ainsi que la
+  CLI avec le Java de NeoLoad et `k6 inspect` (v2.4.0) d'un script HTTP exporté ; restent à vérifier : les emplacements
+  `C:\Program Files\k6` et WinGet Links, le Check User Path K6 dans NeoLoad, l'arrêt de « Lancer », le tableau de bord web.
 - Kafka : binaire xk6-kafka sous Windows (téléchargé ou construit avec CGO et MSYS2).
-- Compilation depuis les sources : `gradlew.bat` et les tests sous Windows.
+- Compilation depuis les sources : **vérifiée le 15/11/2026** (`gradlew.bat`, 76 tests, 0 échec, 4 sautés : corrélation
+  Claude, 2 tests SAP sans `K6_SAPGUI`, Playwright sans npm). Particularités du poste GRDF : JDK 21 pris dans PhpStorm
+  (`C:/Program Files/JetBrains/PhpStorm …/jbr`), `systemProp.javax.net.ssl.trustStoreType=Windows-ROOT` dans
+  `%USERPROFILE%\.gradle\gradle.properties` (le proxy Zscaler inspecte le TLS), `gradlew.bat` appelé par son chemin
+  complet depuis `cmd` (`NoDefaultCurrentDirectoryInExePath=1`), build fait sur une copie hors OneDrive.
 - Compare validation NL vs K6 : pilotage du Check User Path de NeoLoad (noms de composants internes vérifiés sur
   NeoLoad 2026.2 macOS).
 

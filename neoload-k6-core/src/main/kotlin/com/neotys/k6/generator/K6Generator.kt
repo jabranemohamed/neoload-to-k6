@@ -62,6 +62,7 @@ class K6Generator {
             validationTags = validationTags,
             ignoreExtensions = ignoreExtensions.map { it.lowercase().let { e -> if (e.startsWith(".")) e else ".$e" } }.toSet(),
             sapPasswordRef = SapGenerator.passwordColumnRef(userPath, relevantVariables),
+            redirectSources = farRedirectSources(userPath),
         )
 
         val body = K6ScriptBuilder()
@@ -85,6 +86,14 @@ class K6Generator {
 
         // NeoLoad redirect requests (actionType 2) take their URL from the previous response
         if (context.trackLastResponse) generateRedirectHelper(body)
+        if (context.trackLastResponse && context.redirectSources.isNotEmpty()) {
+            body.line("const __nlRef = {}; // responses followed later by a NeoLoad redirect request, by request uid")
+        }
+        // Recorded Cookie headers kept for their NeoLoad variables: the cookie jar wins (see RequestGenerator)
+        if (hasCookieHeaderWithVariables(userPath)) {
+            imports.needHttp()
+            generateCookieHelper(body)
+        }
         if (context.validationTags) generateTraceHelper(body)
 
         // Generate SQL connections (xk6-sql) if the path runs SQL statements
@@ -348,6 +357,45 @@ class K6Generator {
     }
 
     private fun hasHttpRequest(userPath: UserPath): Boolean = userPath.allSteps().any { it is RequestStep }
+
+    /**
+     * A NeoLoad redirect request names the request it redirects from (`refererUid`). When other requests were
+     * recorded in between, "the previous response" is the wrong one: the response of that request is kept.
+     */
+    private fun farRedirectSources(userPath: UserPath): Set<String> {
+        val seen = mutableSetOf<String>()
+        val far = mutableSetOf<String>()
+        var previous: String? = null
+        for (request in userPath.allSteps().filterIsInstance<RequestStep>().map { it.request }) {
+            val source = request.redirectOfUid
+            if (request.followsRedirect && source != null && source != previous && source in seen) far.add(source)
+            request.uid?.let { seen.add(it) }
+            previous = request.uid
+        }
+        return far
+    }
+
+    private fun hasCookieHeaderWithVariables(userPath: UserPath): Boolean = userPath.allSteps().any { step ->
+        step is RequestStep && step.request.headers.any { it.name.equals("Cookie", ignoreCase = true) && it.value?.contains("\${") == true }
+    }
+
+    /**
+     * A recorded Cookie header is replayed only when it holds NeoLoad variables. Its other cookies still have
+     * the values of the recording: those that the cookie jar already holds for the URL are dropped, otherwise
+     * k6 would send both and the server would read the stale one first (OpenID state cookie, JSESSIONID…).
+     */
+    private fun generateCookieHelper(body: K6ScriptBuilder) {
+        body.emptyLine()
+        body.comment("NeoLoad Cookie header with variables: its recorded cookies already in the cookie jar for the URL are not sent twice (the jar wins); cookies whose value is a variable are always sent")
+        body.line("let __nlUrl; // URL of the request being built, evaluated once")
+        body.openBlock("function nlCookie(url, recorded, injected)")
+        body.line("let jar = {};")
+        body.line("try { jar = http.cookieJar().cookiesForURL(url) || {}; } catch (e) { jar = {}; }")
+        body.line("const kept = String(recorded || '').split(/;\\s*/).filter((c) => c && !(c.split('=')[0].trim() in jar));")
+        body.line("if (injected) kept.unshift(injected);")
+        body.line("return kept.join('; ');")
+        body.closeBlock()
+    }
 
     /** Module-level last response + URL resolution of a NeoLoad redirect request (Location header). */
     private fun generateRedirectHelper(body: K6ScriptBuilder) {
