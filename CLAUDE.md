@@ -806,9 +806,14 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   (runtime Playwright `~/.neotys/playwright-runtime` déjà installé, `@playwright/test` 1.65 + Chromium), Go
   (`brew install go`) et xk6 (`~/go/bin/xk6`), `~/.neotys/k6-sapgui` (k6 macOS + xk6-sapgui, simulation, utilisé par le
   Check User Path K6 et par `SapGeneratorTest` avec `K6_SAPGUI=$HOME/.neotys/k6-sapgui`).
-- Les informations propres à ce poste viennent de la mémoire locale de Claude Code (`~/.claude/projects/…/memory/`, non
-  versionnée, pas plus que les transcripts de session, qui contiennent des données des projets clients) : les reporter
-  ici quand elles servent sur un autre poste.
+- Les informations propres à ce poste viennent de la mémoire locale de Claude Code (`~/.claude/projects/…/memory/`) :
+  les reporter ici quand elles servent sur un autre poste. Copies dans le dépôt : `.claude/memory/` (mémoire du projet) et
+  `.claude/transcripts/` (transcripts des sessions sur ce projet, `.jsonl.gz`, sous-agents et workflows compris,
+  instantané du 15/11/2026). Claude Code ne les charge pas tout seul : sur un autre poste, copier `.claude/memory/*` dans
+  le dossier `memory` que Claude Code crée pour le dépôt sous `~/.claude/projects/`. Les transcripts sont **expurgés**
+  (mot de passe et identifiant SAP de RAPSODIE, JWT, jetons Bearer, cookies, valeurs `password=` / `token=` /
+  `secret=`… remplacés par des marqueurs) mais contiennent encore des données des projets clients (hôtes GRDF, contenus
+  SMK, noms) : le dépôt doit rester privé. Avant d'en ajouter d'autres, refaire l'expurgation et la vérification.
 - `.claude/settings.json` (committé, partagé par tous les postes) : permissions de Claude Code pour les commandes sans
   risque (`./gradlew`, `./gradlew.bat`, `go test` / `go vet`, `k6 version` / `k6 inspect`, la CLI, `git` en lecture) et
   refus de lire `Users_SAP.csv`. Volontairement absents : `k6 run` (vraies actions en préprod sur SMK), `git commit` /
