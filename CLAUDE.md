@@ -799,8 +799,20 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
 ### Environnement et cycle de vérification
 
 - Poste de dev : **NeoLoad 2026.2** dans `/Applications/NeoLoad 2026.2/` (la ligne `-javaagent` est déjà dans
-  `bin/NeoLoadGUI.vmoptions`), JDK 21 (`/Library/Java/JavaVirtualMachines/jdk-21.jdk`), k6 2.3 (`/opt/homebrew/bin/k6`,
-  le provisioning automatique télécharge xk6-sql mais pas xk6-kafka), PostgreSQL local, Ollama.
+  `bin/NeoLoadGUI.vmoptions`), JDK 21 (`/Library/Java/JavaVirtualMachines/jdk-21.jdk`, un JDK 25 est aussi installé),
+  k6 2.3 (`/opt/homebrew/bin/k6`, le provisioning automatique télécharge xk6-sql mais pas xk6-kafka), PostgreSQL 18 local
+  (Postgres.app, `psql -h localhost`, utilisateur courant superuser : tester le SQL dans une base temporaire
+  `createdb` / `dropdb`), Ollama (`qwen2.5:14b`, plus utilisé par l'interface), Node 26 / npm dans `/usr/local/bin`
+  (runtime Playwright `~/.neotys/playwright-runtime` déjà installé, `@playwright/test` 1.65 + Chromium), Go
+  (`brew install go`) et xk6 (`~/go/bin/xk6`), `~/.neotys/k6-sapgui` (k6 macOS + xk6-sapgui, simulation, utilisé par le
+  Check User Path K6 et par `SapGeneratorTest` avec `K6_SAPGUI=$HOME/.neotys/k6-sapgui`).
+- Les informations propres à ce poste viennent de la mémoire locale de Claude Code (`~/.claude/projects/…/memory/`, non
+  versionnée, pas plus que les transcripts de session, qui contiennent des données des projets clients) : les reporter
+  ici quand elles servent sur un autre poste.
+- `.claude/settings.json` (committé, partagé par tous les postes) : permissions de Claude Code pour les commandes sans
+  risque (`./gradlew`, `./gradlew.bat`, `go test` / `go vet`, `k6 version` / `k6 inspect`, la CLI, `git` en lecture) et
+  refus de lire `Users_SAP.csv`. Volontairement absents : `k6 run` (vraies actions en préprod sur SMK), `git commit` /
+  `push`. Réglages personnels dans `.claude/settings.local.json` (ignoré par git).
 - Gradle : ne jamais lancer deux builds en parallèle (verrou) ; `--offline` échoue (plugin Kotlin non caché).
   Tout valider par `:neoload-k6-core:test :neoload-k6-cli:shadowJar :neoload-k6-gui:shadowJar :neoload-k6-action:shadowJar`.
 - Cycle GUI : copier le JAR dans `extlib/`, `osascript -e 'tell application "NeoLoadGUI" to quit'`, attendre que
@@ -860,14 +872,21 @@ reconstruire les JAR et les recopier dans `dist/` avant de committer.
 
 ### Projets de référence (locaux, jamais committés : ils contiennent des secrets)
 
+MADC, VEGA_ODP, Vega_26_1_globale (`Vega_26_1_globale/Vega_26_1_globale`), vega-osn-release-V26_2, VEGA_OSH et les
+autres VEGA_* (REST pur) sont dans `~/Desktop/Formation/Performance/K6/exemples_projet_Neoload/` ; d'autres projets
+NeoLoad réels dans `~/Desktop/Formation/Projects/Audit/` (RATP_FR_20240620, Formadist_2024, HORA_2024_v1). Le
+visualiseur d'EBV VTOM (contexte GRDF / VEGA MS SAP) n'est plus dans ce dépôt : `../vtom-ebv-viewer`, dépôt GitHub
+privé `jabranemohamed/vtom-ebv-viewer`.
+
 | Projet | Intérêt |
 |---|---|
-| `example/neoload-native-project/K6_Demo` | démo commitée : HTTP, Kafka, SQL, cible quickpizza.grafana.com |
+| `example/neoload-native-project/K6_Demo` | démo commitée, cible quickpizza.grafana.com : parcours HTTP, `Parcours_Kafka_Commandes`, `Parcours_SQL_Inventaire` ; NeoLoad 2026.2 peut proposer une mise à jour de version puis rouvrir le dernier projet (SMK) |
 | `MADC` | actions avancées SQL (PostgreSQL) |
 | `VEGA_ODP` | `KafkaSendAction` SASL_SSL + Avro |
 | `Vega_26_1_globale` | gros projet : 51 parcours, 1 900 requêtes (575 désactivées), CSV de 268 Mo ; hôtes `*.grdf.net` injoignables |
 | `vega-osn-release-V26_2`, `VEGA_OSH` | format collaboration `team/` |
-| SMK (`~/Downloads/smk-release-26_4/SMK.nlp`) | `team/` avec fragments multi-racines, SSO Okta + OAuth (redirections `actionType="2"`, décodeur JS), WebSocket, réponses enregistrées ; référence du Check User Path K6 et de « Vérifier la conversion » |
+| RAPSODIE (`~/Downloads/Rapsodie/Script/RAPSODIE_v1/RAPSODIE.nlp`) | SAP GUI : 14 parcours, 418 actions Sap*, connexion SNC, Try…Catch dans chaque parcours, `recorded-screenshots/` ; projet NeoLoad 2026.1.1 : NeoLoad 2026.2 propose une mise à jour, donc tester sur la copie `RAPSODIE_k6test` (`nlclick =Open`), jamais sur l'original. `variables/Users_SAP.csv` contient un mot de passe SAP en clair : ne jamais l'afficher ni le recopier |
+| SMK (`~/Downloads/smk-release-26_4/SMK.nlp`, 9 parcours, préprod `grdf-preprod.*.numberly.com`) | `team/` avec fragments multi-racines, SSO Okta + OAuth (redirections `actionType="2"`, décodeur JS), WebSocket, réponses enregistrées ; référence du Check User Path K6 et de « Vérifier la conversion » |
 
 Sur SMK, écarts **attendus** (dus au projet, pas à la conversion) : `${Segments.ID}` jamais défini (CDT02 Estimation,
 passer `SEGMENTS_ID` en `--env`), `${Contact_List_ID.ID}` alors que la variable ne déclare que `List_Name` (k6 obtient

@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(./gradlew *)",
+      "Bash(./gradlew.bat *)",
+      "Bash(JAVA_HOME=* ./gradlew *)",
+      "Bash(go test *)",
+      "Bash(go vet *)",
+      "Bash(k6 version)",
+      "Bash(k6 inspect *)",
+      "Bash(java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar *)",
+      "Bash(java -jar dist/neoload-k6-cli.jar *)",
+      "Bash(git status)",
+      "Bash(git status *)",
+      "Bash(git diff *)",
+      "Bash(git log *)",
+      "Bash(git show *)"
+    ],
+    "deny": [
+      "Read(**/Users_SAP.csv)",
+      "Read(//**/Users_SAP.csv)"
+    ]
+  }
+}
