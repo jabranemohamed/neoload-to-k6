@@ -36,6 +36,26 @@ class K6LivePanel extends JPanel {
     /** Playwright tab: icon (two masks, green and red) and selection colour. */
     static final Color PW_GREEN = new Color(45, 160, 85);
     private static Icon pwIcon;
+    /** Gherkin tab: feature file icon (sheet with step lines) and selection colour. */
+    static final Color GHERKIN_GREEN = new Color(0, 140, 110);
+    private static Icon gkIcon;
+
+    static Icon gherkinIcon() {
+        if (gkIcon != null) return gkIcon;
+        BufferedImage img = new BufferedImage(16, 16, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setColor(GHERKIN_GREEN);
+        g.fillRoundRect(2, 1, 12, 14, 3, 3);
+        g.setColor(Color.WHITE);
+        g.fillRect(4, 4, 8, 1);
+        g.fillRect(4, 7, 6, 1);
+        g.fillRect(4, 10, 8, 1);
+        g.fillRect(4, 13, 5, 1);
+        g.dispose();
+        gkIcon = new ImageIcon(img);
+        return gkIcon;
+    }
 
     static Icon playwrightIcon() {
         if (pwIcon != null) return pwIcon;
@@ -81,7 +101,10 @@ class K6LivePanel extends JPanel {
                 com.neotys.k6.generator.SapGenerator.BUILD_COMMAND, SAP_PURPLE),
         PLAYWRIGHT("Playwright", "Aperçu Playwright", null,
                 "Scripts Playwright du parcours utilisateur : navigateur (actions déduites de l'enregistrement) ou API (requêtes rejouées)",
-                null, PW_GREEN);
+                null, PW_GREEN),
+        GHERKIN("Gherkin", "Aperçu Gherkin", LiveConverter.Protocol.HTTP,
+                "Spécification Gherkin (.feature, Cucumber) du parcours web : pages, liens, formulaires et appels de l'application, déduits de l'enregistrement",
+                null, GHERKIN_GREEN);
 
         final String tabTitle;
         final String title;
@@ -100,7 +123,7 @@ class K6LivePanel extends JPanel {
             this.accent = accent;
         }
 
-        Icon icon() { return this == PLAYWRIGHT ? playwrightIcon() : NeoLoadGuiInjector.loadK6Icon(accent); }
+        Icon icon() { return this == PLAYWRIGHT ? playwrightIcon() : this == GHERKIN ? gherkinIcon() : NeoLoadGuiInjector.loadK6Icon(accent); }
 
         String protocolLabel() {
             if (protocol == null) return "";
@@ -108,6 +131,7 @@ class K6LivePanel extends JPanel {
                 case KAFKA: return "Kafka";
                 case SQL: return "SQL";
                 case SAP: return "SAP GUI";
+                case HTTP: return "HTTP (parcours web)";
                 default: return protocol.name();
             }
         }
@@ -201,17 +225,21 @@ class K6LivePanel extends JPanel {
         refreshButton.addActionListener(e -> reload(true));
         left.add(refreshButton);
         boolean pw = flavor == Flavor.PLAYWRIGHT;
+        boolean gk = flavor == Flavor.GHERKIN;
         exportButton.setToolTipText(pw ? "Exporter un projet Playwright (package.json, playwright.config.ts, tests/, data/)"
+                : gk ? "Exporter les fichiers .feature (un par parcours web) dans un dossier"
                 : "Exporter ce parcours vers des fichiers K6 (scripts, helpers, README)");
-        exportButton.addActionListener(e -> { if (flavor == Flavor.PLAYWRIGHT) exportPlaywright(); else NeoLoadGuiInjector.showExportDialog(selectedUserPath()); });
+        exportButton.addActionListener(e -> { if (pw) exportPlaywright(); else if (gk) exportGherkin(); else NeoLoadGuiInjector.showExportDialog(selectedUserPath()); });
         left.add(exportButton);
-        copyButton.setToolTipText(pw ? "Copier le script Playwright dans le presse-papiers" : "Copier le script K6 dans le presse-papiers");
+        copyButton.setToolTipText(pw ? "Copier le script Playwright dans le presse-papiers" : gk ? "Copier le fichier .feature dans le presse-papiers" : "Copier le script K6 dans le presse-papiers");
         copyButton.addActionListener(e -> copyScript());
         left.add(copyButton);
-        saveButton.setToolTipText(pw ? "Enregistrer le script Playwright affiché (.spec.ts)" : "Enregistrer le script K6 affiché dans un fichier .js");
+        saveButton.setToolTipText(pw ? "Enregistrer le script Playwright affiché (.spec.ts)" : gk ? "Enregistrer le fichier .feature affiché" : "Enregistrer le script K6 affiché dans un fichier .js");
         saveButton.addActionListener(e -> saveScript());
         left.add(saveButton);
-        if (pw) {
+        if (gk) {
+            // no action menu: a feature file is a specification, nothing to run
+        } else if (pw) {
             // mode: browser script (deduced actions) or API replay
             ButtonGroup modes = new ButtonGroup();
             modes.add(pwBrowser);
@@ -369,7 +397,9 @@ class K6LivePanel extends JPanel {
         warningsArea.setBackground(new Color(255, 250, 240));
         JScrollPane warnScroll = new JScrollPane(warningsArea); // the pane tracks the viewport width → lines wrap
         warnScroll.setBorder(BorderFactory.createEmptyBorder());
-        codeSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT, titled(flavor == Flavor.PLAYWRIGHT ? "Script Playwright" : "Script K6", code), titled("Avertissements de conversion", warnScroll));
+        codeSplit = new JSplitPane(JSplitPane.VERTICAL_SPLIT,
+                titled(flavor == Flavor.PLAYWRIGHT ? "Script Playwright" : flavor == Flavor.GHERKIN ? "Fichier Gherkin (.feature)" : "Script K6", code),
+                titled(flavor == Flavor.GHERKIN ? "Étapes à confirmer et remarques" : "Avertissements de conversion", warnScroll));
         codeSplit.setResizeWeight(0.85);
         codeSplit.setOneTouchExpandable(true);
         codeSplit.setBorder(BorderFactory.createEmptyBorder());
@@ -474,7 +504,8 @@ class K6LivePanel extends JPanel {
                                 : "Aucun parcours utilisateur n'utilise " + flavor.protocolLabel() + " dans ce projet ("
                                     + lp.getUserPathNames().size() + " parcours, aucune action "
                                     + (flavor.protocol == LiveConverter.Protocol.KAFKA ? "KafkaSendAction"
-                                        : flavor.protocol == LiveConverter.Protocol.SAP ? "SapConnect / SapSetText / SapPress…" : "SQL Connection / SQL") + ")", true);
+                                        : flavor.protocol == LiveConverter.Protocol.SAP ? "SapConnect / SapSetText / SapPress…"
+                                        : flavor.protocol == LiveConverter.Protocol.HTTP ? "requête HTTP" : "SQL Connection / SQL") + ")", true);
                         showEmpty(lp.getGlobalWarnings());
                     } else {
                         convertSelected();
@@ -500,9 +531,9 @@ class K6LivePanel extends JPanel {
         setStatus("Conversion de « " + name + " »…", false);
         new Thread(null, () -> {
             try {
-                LiveConverter.LiveScript script = flavor == Flavor.PLAYWRIGHT
-                        ? converter.convertPlaywright(lp, name, pwMode) : converter.convert(lp, name, null);
-                StyledDocument doc = JsCodeView.buildDocument(script.getContent());
+                LiveConverter.LiveScript script = flavor == Flavor.PLAYWRIGHT ? converter.convertPlaywright(lp, name, pwMode)
+                        : flavor == Flavor.GHERKIN ? converter.convertGherkin(lp, name) : converter.convert(lp, name, null);
+                StyledDocument doc = JsCodeView.buildDocument(script.getContent(), flavor == Flavor.GHERKIN);
                 SwingUtilities.invokeLater(() -> {
                     if (gen != generation) return;
                     current = script;
@@ -529,6 +560,17 @@ class K6LivePanel extends JPanel {
                     int sapActions = countKind(script.getNodes(), "sap");
                     if (sapActions > 0) counts.append(counts.length() > 0 ? ", " : "").append(sapActions).append(" actions SAP");
                     int errors = countErrors(script.getIssues());
+                    if (script.getGherkinStats() != null) {
+                        com.neotys.k6.gherkin.GherkinGenerator.Stats st = script.getGherkinStats();
+                        setStatus(script.getFileName() + " — " + lines + " lignes, " + st.getSteps() + " étape(s) : " + st.getPages() + " page(s), "
+                                + st.getApiCalls() + " appel(s) API, " + st.getSkipped() + " ressource(s) non décrite(s)"
+                                + (st.getNonWeb() == 0 ? "" : ", " + st.getNonWeb() + " action(s) non web en commentaire")
+                                + (st.getToConfirm() == 0 ? "" : ", ⚠ " + st.getToConfirm() + " à confirmer")
+                                + "  ·  Cliquez un élément pour surligner ses étapes ; enregistrez le projet (" + SAVE_KEYS + ") pour actualiser.", false);
+                        applyPendingSelection();
+                        if (pendingLines != null) { int[] l = pendingLines; pendingLines = null; showCodeLines(l[0], l[1]); }
+                        return;
+                    }
                     if (script.getPlaywrightStats() != null) {
                         com.neotys.k6.playwright.PlaywrightGenerator.Stats st = script.getPlaywrightStats();
                         setStatus(script.getFileName() + " — " + lines + " lignes, " + st.getRequests() + " requêtes NeoLoad"
@@ -625,7 +667,8 @@ class K6LivePanel extends JPanel {
 
     /** On the Kafka / SQL tabs, highlight the first element of that protocol when nothing else is selected. */
     private void selectFirstOfFlavor(LiveConverter.LiveScript script) {
-        String kind = flavor.protocol == LiveConverter.Protocol.KAFKA ? "kafka" : flavor.protocol == LiveConverter.Protocol.SAP ? "sap" : "sql";
+        String kind = flavor.protocol == LiveConverter.Protocol.KAFKA ? "kafka" : flavor.protocol == LiveConverter.Protocol.SAP ? "sap"
+                : flavor.protocol == LiveConverter.Protocol.HTTP ? "request" : "sql";
         SourceNode first = findFirstKind(script.getNodes(), kind);
         if (first != null) selectSourceNode(first);
     }
@@ -1227,6 +1270,46 @@ class K6LivePanel extends JPanel {
                 SwingUtilities.invokeLater(() -> setStatus("Export Playwright impossible : " + ex.getMessage(), true));
             }
         }, "Playwright-Export").start();
+    }
+
+    /** Writes the .feature of the selected web User Path, or of all of them, into a folder (plus a short README). */
+    private void exportGherkin() {
+        LiveConverter.LoadedProject lp = loaded;
+        if (lp == null) return;
+        String one = selectedUserPath();
+        Object[] choices = one == null ? new Object[]{"Tous les parcours web", "Annuler"} : new Object[]{"Ce parcours", "Tous les parcours web", "Annuler"};
+        int c = JOptionPane.showOptionDialog(this, "Exporter les fichiers Gherkin (.feature) :", "Exporter vers Gherkin",
+                JOptionPane.DEFAULT_OPTION, JOptionPane.QUESTION_MESSAGE, gherkinIcon(), choices, choices[0]);
+        if (c < 0 || choices[c].equals("Annuler")) return;
+        List<String> names = choices[c].equals("Ce parcours") ? Collections.singletonList(one) : lp.userPathsUsing(LiveConverter.Protocol.HTTP);
+        JFileChooser fc = new JFileChooser(projectDir);
+        fc.setFileSelectionMode(JFileChooser.DIRECTORIES_ONLY);
+        fc.setDialogTitle("Dossier des fichiers .feature");
+        if (fc.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        java.nio.file.Path out = fc.getSelectedFile().toPath();
+        setStatus("Export Gherkin en cours…", false);
+        new Thread(() -> {
+            int written = 0, toConfirm = 0;
+            StringBuilder index = new StringBuilder("# Spécifications Gherkin générées depuis NeoLoad\n\nProjet « " + lp.getProject().getName()
+                    + " ». Un fichier `.feature` par parcours web ; les étapes « ⚠ à confirmer » sont déduites du nom des transactions.\n\n");
+            try {
+                Files.createDirectories(out);
+                for (String n : names) {
+                    LiveConverter.LiveScript s = converter.convertGherkin(lp, n);
+                    Files.writeString(out.resolve(s.getFileName()), s.getContent());
+                    written++;
+                    com.neotys.k6.gherkin.GherkinGenerator.Stats st = s.getGherkinStats();
+                    if (st != null) toConfirm += st.getToConfirm();
+                    index.append("- `").append(s.getFileName()).append("` — ").append(n)
+                         .append(st == null ? "" : " (" + st.getSteps() + " étapes" + (st.getToConfirm() == 0 ? "" : ", " + st.getToConfirm() + " à confirmer") + ")").append("\n");
+                }
+                Files.writeString(out.resolve("README.md"), index.toString());
+                final int w = written, t = toConfirm;
+                SwingUtilities.invokeLater(() -> setStatus("Gherkin exporté : " + w + " fichier(s) .feature dans " + out + (t == 0 ? "" : " (⚠ " + t + " étape(s) à confirmer)"), false));
+            } catch (Throwable ex) {
+                SwingUtilities.invokeLater(() -> setStatus("Export Gherkin impossible : " + ex.getMessage(), true));
+            }
+        }, "Gherkin-Export").start();
     }
 
     private void copyScript() {

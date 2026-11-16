@@ -106,7 +106,7 @@ Deux nouvelles entrées apparaissent dans le menu **Outils** (ou **Tools**) :
 - **Exporter vers K6...**
 - **Analyser les résultats avec Claude...**
 
-et les onglets **K6**, **K6 Kafka**, **K6 SQL**, **K6 SAP** et **Playwright** apparaissent dans **Design**, après **Monitors & Connectors**.
+et les onglets **K6**, **K6 Kafka**, **K6 SQL**, **K6 SAP**, **Playwright** et **Gherkin** apparaissent dans **Design**, après **Monitors & Connectors**.
 
 ### Vérification
 
@@ -119,7 +119,7 @@ Vous devez voir :
 ```
 [NeoLoad-K6] Agent premain() called. Starting injection thread...
 [NeoLoad-K6] ✅ Injection successful on attempt X
-[NeoLoad-K6] ✅ K6 tabs inserted at index 3 of [User Paths, Populations, Monitors & Connectors, K6, K6 Kafka, K6 SQL, K6 SAP, Playwright]
+[NeoLoad-K6] ✅ K6 tabs inserted at index 3 of [User Paths, Populations, Monitors & Connectors, K6, K6 Kafka, K6 SQL, K6 SAP, Playwright, Gherkin]
 ```
 
 ---
@@ -438,6 +438,40 @@ modes joués avec le vrai Playwright), K6_Demo (API fidèle au projet : la conne
 à compléter car son nom ne dit pas quoi cliquer). **Étape suivante possible** : compléter les actions « à confirmer » avec
 Claude (pages enregistrées + captures du rejeu), comme la corrélation k6.
 
+#### Onglet « Gherkin » (spécification lisible des parcours web)
+
+5ᵉ onglet de la vue Design, après « Playwright » (`K6LivePanel.Flavor.GHERKIN`, icône feuille verte) : pour chaque parcours
+**web** (au moins une requête HTTP ; SAP, Kafka et SQL sont hors périmètre et apparaissent en commentaire), un fichier
+`.feature` Cucumber en français (`# language: fr`) qui décrit le parcours tel que l'utilisateur l'a joué. C'est une
+**spécification lisible, non exécutable** (pas de step definitions) ; moteur `gherkin/GherkinGenerator.kt` (core) via
+`LiveConverter.convertGherkin`, même arbre NeoLoad, même surlignage (marqueurs du source map), même synchronisation avec
+la sélection NeoLoad, coloration Gherkin (`JsCodeView.buildDocument(code, true)` : mots-clés, `"textes"`, `<paramètres>`,
+`@tags`, tableaux, commentaires).
+
+La lecture de l'enregistrement est partagée avec le mode navigateur de Playwright (`playwright/RecordingAnalyzer.kt` :
+pages `sec-fetch-dest: document`, liens et formulaires des pages enregistrées, champs saisis par l'utilisateur, appels API) :
+
+| NeoLoad | Gherkin |
+|---|---|
+| Init / Actions / End | `Contexte: Init` (Étant donné que / Et que) ; `Scénario:` ou `Plan du scénario:` (Quand / Alors / Et) si des variables fichier ou liste sont utilisées ; `# ── End` |
+| Transaction métier (`02_Saisir Email`) | `# ── 02_Saisir Email` ; une page NeoLoad (`/login`) n'est pas un titre, ce qu'elle charge est rapporté avec la transaction |
+| 1ʳᵉ page, lien trouvé dans la page enregistrée précédente | `Quand j'ouvre la page "https://…"`, `Quand je clique sur le lien « Se connecter »` |
+| Formulaire trouvé dans la page enregistrée | `je saisis "<Users.login>" dans « Identifiant »` (libellé `label[for]`, label englobant, `aria-label`, `placeholder`), `je saisis mon mot de passe dans « … »`, `je choisis`, `je coche`, `je sélectionne`, `je clique sur « Valider »` (bouton du formulaire) |
+| Pages et appels API (`sec-fetch-dest: empty`) | `Alors la page « Mon espace » s'affiche` (titre de la page enregistrée, sinon chemin), `Et l'application charge ses données (GET /api/profile, … et N autre(s))` : une fois par action et par transaction (dédoublonné) |
+| Réponse 3xx | `# GET /login : redirection (302)` : jamais « s'affiche », son corps (« See Other ») n'est pas une page, la page suivante est sa cible (pas une action de l'utilisateur) |
+| Transaction sans action visible | déduite du nom (`Cliquer sur X` → `je clique sur « X »   # ⚠ à confirmer`), des champs d'un corps envoyé (`identifier` / `passcode` Okta = écran de connexion, écrits une seule fois), de l'URL atteinte (`j'accède à la page "…"`, si elle est courte et sans valeur corrélée) ou `je réalise l'étape « X »` |
+| Assertions | `Et la page contient "Bienvenue"   # nom de l'assertion`, statut, en-tête, regexp |
+| Ressources statiques, iframes, formulaires SAML/OpenID envoyés par la page, télémétrie (`GherkinGenerator.TELEMETRY` : sentry, `/envelope/`, analytics…) | ignorés (ni ligne ni nœud, comptés « ressources non décrites ») |
+| Variables fichier / liste | `<Fichier.Colonne>` + `Exemples:` (3 premières lignes des CSV, ligne de départ respectée, colonnes mot de passe jamais écrites) ; constantes substituées ; `${x}` extraite → `<x>` |
+| Boucles, conditions, Try…Catch, JS, délais, actions non web | commentaires `# répété N fois`, `# si …`, `# script NeoLoad …`, `# <nom> : action SAP GUI (hors périmètre web)` ; délais sans ligne |
+
+Barre d'état : lignes, étapes, pages, appels API, ressources non décrites, actions non web, ⚠ à confirmer ; la zone du bas
+liste les étapes à confirmer. **Exporter…** écrit le `.feature` du parcours ou de tous les parcours web + `README.md` ;
+Copier / Enregistrer… comme les autres onglets ; canal de debug `tab-gherkin`. Vérifié sur SMK (10 parcours) : CDT01 –
+Connexion = 17 étapes (5 à confirmer) pour 64 requêtes, Navigation = 30 étapes pour 124 ; mots de passe jamais écrits.
+Test : `GherkinGeneratorTest` (site fictif : lien, formulaire avec libellés, redirections 302 et 303 « See Other »,
+télémétrie Sentry, API, CSV, source map). Non fait : Gherkin exécutable (step definitions Playwright / k6).
+
 #### Onglet « K6 » de la vue Runtime (scénarios)
 
 La vue **Runtime** reçoit aussi un onglet **K6**, après **Runtime Users** (`K6RuntimeTabInjector`,
@@ -523,6 +557,7 @@ k6check                               # ouvre « Vérifier la conversion » dans
 k6menu                                # ouvre le menu « Actions K6 ▾ » (NeoLoad doit être au premier plan, sinon le menu se referme)
 tab-sap                               # onglet K6 SAP (aperçu de l'écran enregistré sous l'arbre)
 tab-playwright ; pwmode api|browser   # onglet Playwright, mode du script
+tab-gherkin                           # onglet Gherkin (fichier .feature du parcours web sélectionné)
 pwvalidate ; pwrun ; pwrow 2 ; pwtab Capture ; pwclose   # « Check User Path Playwright » : ouvre, lance, étape, onglet, ferme
 cmpopen ; cmpset rounds=2 alt=true connect=false ; cmprun   # « Compare validation NL vs K6 » : ouvre, règle, lance
 cmptab Graphique | cmprow 1 | cmpclose                      # onglet, ligne du tableau, fermeture
@@ -768,13 +803,14 @@ neoload-k6-core/src/main/kotlin/com/neotys/k6/
 ├── transform/      # Résolution serveurs, variables, corrélations
 ├── generator/      # Génération code K6 (RequestGenerator, ExtractorGenerator, SourceMap, SapGenerator, etc.)
 ├── converter/      # Pipeline de conversion + rapport ; LiveConverter (conversion en mémoire + source map)
-├── playwright/     # PlaywrightGenerator (modes API / navigateur), PlaywrightRunner (export, rejeu, couverture)
+├── playwright/     # PlaywrightGenerator (modes API / navigateur), PlaywrightRunner (export, rejeu, couverture), RecordingAnalyzer (lecture de l'enregistrement)
+├── gherkin/        # GherkinGenerator : fichier .feature (fr) d'un parcours web
 └── output/         # Écriture fichiers (scripts, helpers, README, data/)
 
 neoload-k6-gui/src/main/java/com/neotys/k6/gui/
 ├── NeoLoadK6Agent.java         # Java Agent (premain)
 ├── NeoLoadGuiInjector.java     # Injection Swing (menus, dialogs, tree popup)
-├── K6DesignTabInjector.java    # Onglets K6 / K6 Kafka / K6 SQL dans le JTabbedPane Design + sync sélection + canal de debug
+├── K6DesignTabInjector.java    # Onglets K6 / K6 Kafka / K6 SQL / K6 SAP / Playwright / Gherkin dans le JTabbedPane Design + sync sélection + canal de debug
 ├── K6RuntimeTabInjector.java   # Onglet K6 dans le JTabbedPane Runtime + sync liste scénarios / table populations
 ├── K6ScenarioPanel.java        # Panneau Runtime : combo scénario, arbre populations/politiques, fichier de scénario k6, « Lancer »
 ├── K6LiveRunDialog.java        # Exécution k6 locale en direct : indicateurs, courbe, populations, transactions, erreurs, seuils
@@ -808,7 +844,8 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 79 tests couvrent : conditions (littéral / nom de variable nu), parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
+# 80 tests couvrent : conditions (littéral / nom de variable nu), parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
+# Gherkin (feature française : Contexte, Plan du scénario, formulaires, redirections, télémétrie, Exemples, source map),
 # connexion SSO SAML (formulaire postType 1 rejoué depuis ses paramètres, entités HTML numériques, en-tête Cookie variabilisé, redirection par refererUid ; vrai k6 + serveur local),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
 # comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel), WebSocket (serveur WS local + vrai k6)
@@ -1100,4 +1137,5 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
 | **End (par VU)** | k6 n'a pas de fin de VU : le conteneur End est joué une fois dans `teardown()`, sans la session des VU |
 | **WebSocket** | Canaux et messages convertis en `k6/websockets`. Les scripts étant synchrones, k6 traite les événements WebSocket après la partie synchrone de l'itération : les messages partent à l'ouverture du canal, en fin d'itération, pas au moment exact de NeoLoad ; les messages reçus sont comptés (`ws_msgs_received`) mais les extracteurs sur messages poussés et les actions `push-message` ne sont pas convertis. Playwright : la page ouvre son WebSocket elle-même (mode navigateur), non rejoué en mode API. Vérifié sur SMK CDT01 – Connexion : 2 canaux, 3 messages (`ws_sessions`, `ws_msgs_sent`) |
 | **Onglet K6** | Lit le projet sur disque : les modifications non enregistrées dans NeoLoad ne sont pas visibles tant que le projet n'est pas sauvegardé (⌘S) |
+| **Onglet Gherkin** | Spécification lisible seulement (pas de step definitions) ; parcours web uniquement (SAP, Kafka, SQL en commentaire) ; les actions d'une application à page unique (menus dessinés par script) ne sont pas dans les pages enregistrées : déduites du nom des transactions, « ⚠ à confirmer » |
 | **Analyse des résultats** | Claude Code seulement ; pas de délai max ni de bouton Arrêter ; la page a besoin de `cdn.jsdelivr.net` |

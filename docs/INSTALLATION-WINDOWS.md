@@ -38,7 +38,7 @@ Les commandes sont écrites pour **PowerShell**. Dans ce guide NeoLoad est insta
 
 | Fonction | Nécessite |
 |---|---|
-| Onglets **K6**, **K6 Kafka**, **K6 SQL**, **K6 SAP**, **Playwright** (aperçu du code), **Outils → Exporter vers K6...**, **Vérifier la conversion** | le plugin seul (section 4) |
+| Onglets **K6**, **K6 Kafka**, **K6 SQL**, **K6 SAP**, **Playwright**, **Gherkin** (aperçu du code), **Outils → Exporter vers K6...**, **Vérifier la conversion** | le plugin seul (section 4) |
 | **Check User Path K6**, **Compare validation NL vs K6**, **Lancer** (vue Runtime), résultats k6 (vue Results) | + k6 (section 6) |
 | Parcours **SAP GUI** joués | + `k6-sapgui-x86.exe` ou `k6-sapgui.exe` selon SAP GUI, scripting autorisé (section 7) |
 | Parcours **Kafka** joués | + un k6 construit avec xk6-kafka (section 8) |
@@ -162,7 +162,7 @@ Relancer NeoLoad depuis le menu Démarrer et ouvrir un projet (ou en ligne de co
 
 - dans **Outils** (ou **Tools**) : « Exporter vers K6... » et « Analyser les résultats avec Claude... » ;
 - dans le menu du clic droit d'un parcours : « Exporter vers K6... » et « Créer le script k6 avec Claude (corrélation)… » ;
-- dans **Design**, après **Monitors & Connectors** : les onglets **K6**, **K6 Kafka**, **K6 SQL**, **K6 SAP**, **Playwright** ;
+- dans **Design**, après **Monitors & Connectors** : les onglets **K6**, **K6 Kafka**, **K6 SQL**, **K6 SAP**, **Playwright**, **Gherkin** ;
 - dans **Runtime** et dans **Results** : un onglet **K6** en dernière position, ajouté dès le démarrage en même temps que
   ceux de Design (s'il manque, le plugin réessaie toutes les 2 s).
 
@@ -180,7 +180,7 @@ Lignes attendues, **après** la dernière ligne `Agent premain() called` :
 [...] [NeoLoad-K6] Agent premain() called. Starting injection thread...
 [...] [NeoLoad-K6] ✅ 'Exporter vers K6...' added to Outils menu
 [...] [NeoLoad-K6] ✅ Injection successful on attempt 3
-[...] [NeoLoad-K6] ✅ K6 tabs inserted at index 3 of [User Paths, Populations, Monitors & Connectors, K6, K6 Kafka, K6 SQL, K6 SAP, Playwright]
+[...] [NeoLoad-K6] ✅ K6 tabs inserted at index 3 of [User Paths, Populations, Monitors & Connectors, K6, K6 Kafka, K6 SQL, K6 SAP, Playwright, Gherkin]
 [...] [NeoLoad-K6] ✅ K6 runtime tab inserted: [...]
 [...] [NeoLoad-K6] ✅ K6 results tab inserted: [...]
 ```

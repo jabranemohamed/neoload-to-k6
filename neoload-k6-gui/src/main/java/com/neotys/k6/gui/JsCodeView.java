@@ -163,11 +163,21 @@ class JsCodeView extends JPanel {
      * Builds a coloured document for [code]. Safe to call off the EDT (the document is
      * not yet attached to any component); install it with [setDocument].
      */
-    static StyledDocument buildDocument(String code) {
+    /** Gherkin (.feature) colouring: keywords at the start of a line, "quoted" values, <placeholders>, @tags, # comments, | tables. */
+    private static final Pattern GHERKIN_TOKENS = Pattern.compile(
+        "(?<comment>(?m)^[ \\t]*#[^\\n]*|[ \\t]+#[^\\n]*)" +
+        "|(?<string>\"[^\"\\n]*\"|<[A-Za-z0-9_.-]+>)" +
+        "|(?<keyword>(?m)^[ \\t]*(?:Fonctionnalité|Contexte|Scénario|Plan du scénario|Plan du Scénario|Exemples|Exemple|Règle|Étant donné que|Étant donné|Soit|Quand|Lorsque|Alors|Et que|Et|Mais que|Mais)\\b:?)" +
+        "|(?<number>(?m)^[ \\t]*@[^\\s]+(?:[ \\t]+@[^\\s]+)*)" +
+        "|(?<call>\\|)");
+
+    static StyledDocument buildDocument(String code) { return buildDocument(code, false); }
+
+    static StyledDocument buildDocument(String code, boolean gherkin) {
         DefaultStyledDocument doc = new DefaultStyledDocument();
         try {
             doc.insertString(0, code, DEFAULT);
-            Matcher m = TOKENS.matcher(code);
+            Matcher m = (gherkin ? GHERKIN_TOKENS : TOKENS).matcher(code);
             while (m.find()) {
                 AttributeSet style;
                 if (m.group("comment") != null) style = COMMENT;

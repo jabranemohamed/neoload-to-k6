@@ -13,6 +13,7 @@ Le projet contient aussi un **CLI** (export complet d'un projet) et un **analyse
   - [Installation sous Windows](#installation-sous-windows) — guide complet : [docs/INSTALLATION-WINDOWS.md](docs/INSTALLATION-WINDOWS.md)
 - [Onglets K6 dans NeoLoad](#onglets-k6-dans-neoload)
 - [Onglet Playwright](#onglet-playwright)
+- [Onglet Gherkin](#onglet-gherkin)
 - [Export en ligne de commande](#export-en-ligne-de-commande)
 - [Ce qui est converti](#ce-qui-est-converti)
 - [Kafka et SQL](#kafka-et-sql)
@@ -139,6 +140,44 @@ avec le même surlignage que l'onglet K6, en deux modes :
 de passe ne sont jamais copiés (`NL_PASSWORD`) ; une variable NeoLoad `X` se surcharge par `NL_X`. En mode navigateur,
 l'attente d'une requête, d'un élément ou d'une navigation est de **10 minutes par défaut**, réglable par `NL_WAIT_MS`
 (millisecondes) ou dans les options de la fenêtre.
+
+## Onglet Gherkin
+
+Un onglet **Gherkin** suit « Playwright » : pour chaque parcours **web**, un fichier `.feature` Cucumber en français
+(`# language: fr`) qui raconte le parcours comme l'utilisateur l'a joué — pages ouvertes, liens cliqués, formulaires
+remplis (libellés des champs lus dans les pages enregistrées), données chargées par l'application, assertions — avec un
+`Plan du scénario` et une table `Exemples` tirée des fichiers de données (mots de passe jamais écrits). Les redirections,
+ressources statiques et appels de télémétrie (Sentry, analytics) n'apparaissent pas ; les actions que l'enregistrement ne
+montre pas (menus d'une application à page unique) sont déduites du nom des transactions et marquées « ⚠ à confirmer ».
+C'est une spécification lisible pour l'équipe (métier, recette), pas un test exécutable. Même arbre et même surlignage que
+l'onglet K6 ; **Exporter…** écrit le `.feature` du parcours ou de tous les parcours web. SAP, Kafka et SQL sont hors
+périmètre (en commentaire).
+
+```gherkin
+# language: fr
+Fonctionnalité: CDT01 - Connexion
+  En tant qu'utilisateur de grdf-preprod.sendingly.numberly.com
+  Je veux me connecter à l'application
+
+  Plan du scénario: CDT01 - Connexion
+    # ── 01- Home
+    Quand j'ouvre la page "https://grdf-preprod.sendingly.numberly.com/"
+    Alors la page « Sendingly » s'affiche
+    # ── 02- Email
+    Quand je saisis "<Users.Email>" dans « Adresse email »
+    Et je clique sur « Suivant »
+    Alors la page « Numberly » s'affiche
+    # ── 04 - Connexion
+    Quand je saisis "<Users.MAIA>" dans « identifier »   # ⚠ à confirmer
+    Et je saisis mon mot de passe dans « passcode »   # ⚠ à confirmer
+    Et je valide   # ⚠ à confirmer
+    Alors la page « Sendingly » s'affiche
+    Et l'application charge ses données (GET /api_v2/sessions, GET /api_v2/users et 7 autre(s))
+
+    Exemples: données « Users »
+      | Users.Email        | Users.MAIA |
+      | …@grdf.fr          | BB6099     |
+```
 
 ## Export en ligne de commande
 

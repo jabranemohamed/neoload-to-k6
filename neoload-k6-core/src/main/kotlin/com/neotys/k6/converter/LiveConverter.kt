@@ -88,6 +88,8 @@ class LiveConverter {
         val issues: List<com.neotys.k6.generator.ConversionIssue> = emptyList(),
         /** Counts of a Playwright script (pages, deduced actions, actions to confirm…), null for k6. */
         val playwrightStats: com.neotys.k6.playwright.PlaywrightGenerator.Stats? = null,
+        /** Counts of a Gherkin feature (steps, pages, steps to confirm…), null otherwise. */
+        val gherkinStats: com.neotys.k6.gherkin.GherkinGenerator.Stats? = null,
     )
 
     /** The k6 scenario file of one NeoLoad scenario (Runtime view) plus its source map. */
@@ -189,6 +191,27 @@ class LiveConverter {
             warnings = result.warnings,
             protocols = protocolsOf(userPath),
             playwrightStats = result.stats,
+        )
+    }
+
+    /**
+     * Generates the Gherkin feature of [userPathName] (readable specification of the web path) with a source map,
+     * like [convert]. Reads the recorded pages and the data files of the project.
+     */
+    fun convertGherkin(loaded: LoadedProject, userPathName: String): LiveScript {
+        val project = loaded.project
+        val userPath = project.userPaths.find { it.name == userPathName }
+            ?: throw IllegalArgumentException("User Path '$userPathName' not found in project '${project.name}'")
+        val result = com.neotys.k6.gherkin.GherkinGenerator().generate(userPath, project,
+            com.neotys.k6.gherkin.GherkinGenerator.Options(sourceMap = true, projectDir = loaded.projectDir))
+        return LiveScript(
+            userPathName = userPathName,
+            fileName = result.fileName,
+            content = result.content,
+            nodes = result.sourceMap,
+            warnings = result.warnings,
+            protocols = protocolsOf(userPath),
+            gherkinStats = result.stats,
         )
     }
 

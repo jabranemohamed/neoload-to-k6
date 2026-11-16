@@ -83,6 +83,15 @@ class K6ScriptBuilder {
         return this
     }
 
+    /** Number of lines written so far (the index of the next line). */
+    fun lineCount(): Int = lines.size
+
+    /** Replaces the line at [index] (0-based, as returned by [lineCount] before writing it), without indentation. */
+    fun replaceLine(index: Int, text: String): K6ScriptBuilder {
+        lines[index] = text
+        return this
+    }
+
     fun build(): String = lines.joinToString("\n")
 
     override fun toString(): String = build()

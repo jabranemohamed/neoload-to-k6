@@ -8,7 +8,7 @@ Fichiers de ce dossier (Java 21, identiques pour macOS et Windows ; les `.exe` n
 
 | Fichier | Rôle |
 |---|---|
-| `neoload-k6-gui.jar` | Plugin NeoLoad (Java Agent) : menus Outils, onglets K6 / K6 Kafka / K6 SQL / K6 SAP / Playwright dans Design, K6 dans Runtime et Results |
+| `neoload-k6-gui.jar` | Plugin NeoLoad (Java Agent) : menus Outils, onglets K6 / K6 Kafka / K6 SQL / K6 SAP / Playwright / Gherkin dans Design, K6 dans Runtime et Results |
 | `neoload-k6-cli.jar` | Conversion en ligne de commande, sans NeoLoad (Java 21) |
 | `neoload-k6-action.jar` | Custom Action « Export to K6 » : ne pas installer en l'état (incompatible avec l'API NeoLoad réelle) |
 | `k6-sapgui.exe` | k6 v2.3.0 + extension SAP GUI, **64 bits** : pour un SAP GUI 64 bits |

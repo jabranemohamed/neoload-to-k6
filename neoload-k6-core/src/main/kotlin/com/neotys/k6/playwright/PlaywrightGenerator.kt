@@ -85,24 +85,24 @@ class PlaywrightGenerator {
         fun runtime(): String = PlaywrightGenerator::class.java.getResourceAsStream("/playwright/nl-runtime.ts")!!
             .use { String(it.readBytes(), StandardCharsets.UTF_8) }
 
-        private val STATIC_EXT = setOf(".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico",
+        internal val STATIC_EXT = setOf(".css", ".js", ".mjs", ".map", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp", ".ico",
             ".woff", ".woff2", ".ttf", ".otf", ".eot", ".mp4", ".webm", ".mp3")
         private val SKIPPED_HEADERS = setOf("cookie", "host", "content-length", "connection", "accept-encoding", "te", "upgrade")
-        private val PASSWORD_KEY = Regex("(?i)pass(word|wd|code)?|pwd|secret|mot_?de_?passe")
+        internal val PASSWORD_KEY = Regex("(?i)pass(word|wd|code)?|pwd|secret|mot_?de_?passe")
         /** Long opaque values (ids, nonces, hashes) are never typed by a user. */
-        private val RANDOM_VALUE = Regex("[A-Za-z0-9_\\-]{24,}")
-        private val TECHNICAL_KEY = Regex("(?i)token|state|handle|nonce|csrf|xsrf|uuid|session|client_?id|redirect|scope|challenge|^id$|_id$|Id$|fingerprint|signature|timestamp|^ts$")
+        internal val RANDOM_VALUE = Regex("[A-Za-z0-9_\\-]{24,}")
+        internal val TECHNICAL_KEY = Regex("(?i)token|state|handle|nonce|csrf|xsrf|uuid|session|client_?id|redirect|scope|challenge|^id$|_id$|Id$|fingerprint|signature|timestamp|^ts$")
         /** Login of a sign-in screen (Okta `identifier`, usual form names): typed by the user even inside a technical page. */
-        private val LOGIN_KEY = Regex("(?i)^(identifier|username|user_?name|login|e-?mail|j_username)$")
+        internal val LOGIN_KEY = Regex("(?i)^(identifier|username|user_?name|login|e-?mail|j_username)$")
         /**
          * Fields of a form that the page posts by itself (SAML / WS-Federation / OpenID form_post): hidden fields, the
          * browser sends them without any user action.
          */
-        private val AUTO_POST_KEY = Regex("(?i)^(SAMLRequest|SAMLResponse|RelayState|wresult|wctx|wa|id_token|code)$")
+        internal val AUTO_POST_KEY = Regex("(?i)^(SAMLRequest|SAMLResponse|RelayState|wresult|wctx|wa|id_token|code)$")
 
         internal fun str(s: String): String = "'" + s.replace("\\", "\\\\").replace("'", "\\'").replace("\r", "\\r").replace("\n", "\\n") + "'"
 
-        private val VAR = Regex("""\$\{([^}]+)}""")
+        internal val VAR = Regex("""\$\{([^}]+)}""")
 
         /** Template literal (or plain string) of a NeoLoad value: `${x}` → `${v('x')}`. */
         internal fun tpl(s: String): String {
@@ -186,11 +186,6 @@ class PlaywrightGenerator {
         }
     }
 
-    private class Doc(val url: String, val html: Document)
-
-    /** Role of a recorded request in a browser: loaded by the page, followed redirect, page (navigation/form), API call. */
-    private enum class Kind { STATIC, AUTOMATIC, DOCUMENT, API }
-
     private inner class Gen(val up: UserPath, val project: NeoLoadProject, val o: Options) {
         val b = K6ScriptBuilder()
         val warnings = mutableListOf<String>()
@@ -205,6 +200,8 @@ class PlaywrightGenerator {
         val decoderDecls = mutableListOf<String>()
         val pending = ArrayDeque<MutableList<String>>()
         val recordedBase: Path? = o.projectDir?.let { if (it.toString().endsWith(".nlp")) it.parent else it }
+        /** Pages, forms, API calls and typed fields read from the recording (shared with the Gherkin feature). */
+        val rec = RecordingAnalyzer(up, project, recordedBase)
         /** Responses followed later by a NeoLoad redirect request (see UserPath.farRedirectSources). */
         val farRedirects: Set<String> = up.farRedirectSources()
 
@@ -669,33 +666,10 @@ class PlaywrightGenerator {
 
         // ------------------------------------------------------------------ browser mode
 
-        fun header(r: Request, name: String) = r.headers.firstOrNull { it.name.equals(name, true) }?.value?.lowercase()
-
-        fun recordedType(r: Request) = r.recordedResponseHeaders?.lines()?.firstOrNull { it.lowercase().startsWith("content-type:") }?.lowercase().orEmpty()
-
-        fun classify(r: Request): Kind {
-            if (r.followsRedirect) return Kind.AUTOMATIC
-            val ext = com.neotys.k6.generator.RequestGenerator.extensionOf(r.url)
-            val dest = header(r, "sec-fetch-dest")
-            val mode = header(r, "sec-fetch-mode")
-            if (dest == "iframe" || dest == "frame") return Kind.AUTOMATIC
-            if (dest == "document" || mode == "navigate") return Kind.DOCUMENT
-            if (ext in STATIC_EXT || dest in setOf("style", "script", "image", "font", "manifest", "audio", "video")) return Kind.STATIC
-            val type = recordedType(r)
-            if (dest == null && mode == null && header(r, "accept")?.startsWith("text/html") == true && type.contains("text/html")) return Kind.DOCUMENT
-            if (type.contains("image/") || type.contains("font") || type.contains("text/css") || type.contains("javascript")) return Kind.STATIC
-            return Kind.API
-        }
-
-        /** Without browser headers (hand-made project): the first GET that looks like a page opens the browser. */
-        fun looksLikePage(r: Request): Boolean {
-            if (r.method != HttpMethod.GET) return false
-            val ext = com.neotys.k6.generator.RequestGenerator.extensionOf(r.url)
-            val type = recordedType(r)
-            val path = pathOf(r.url)
-            return header(r, "accept")?.contains("text/html") == true || type.contains("text/html") ||
-                ((ext.isEmpty() || ext == ".html" || ext == ".htm") && !path.contains("/api/") && type.isEmpty() && header(r, "sec-fetch-dest") == null)
-        }
+        fun header(r: Request, name: String) = rec.header(r, name)
+        fun recordedType(r: Request) = rec.recordedType(r)
+        fun classify(r: Request): Kind = rec.classify(r)
+        fun looksLikePage(r: Request): Boolean = rec.looksLikePage(r)
 
         fun browserRequest(r: Request) {
             val kind = classify(r).let { if (it == Kind.API && !pageOpened && looksLikePage(r)) Kind.DOCUMENT else it }
@@ -793,14 +767,8 @@ class PlaywrightGenerator {
             stats.actions++
         }
 
-        /** Fields typed by the user: posted values without technical ones (tokens, ids, extracted values). */
-        fun userFields(r: Request): List<Pair<String, String>> = postedFields(r).filter { (k, v) ->
-            v.length in 1..300 && !k.startsWith("_") && !TECHNICAL_KEY.containsMatchIn(k) &&
-                VAR.findAll(v).none { m -> m.groupValues[1] in extracted } && !v.startsWith("{") && !v.startsWith("[") &&
-                !v.startsWith("http://") && !v.startsWith("https://") && !RANDOM_VALUE.matches(v)
-        }
-
-        val extracted: Set<String> by lazy { com.neotys.k6.transform.VariableInliner.collectExtractorNames(up) }
+        fun userFields(r: Request): List<Pair<String, String>> = rec.userFields(r)
+        val extracted: Set<String> get() = rec.extracted
 
         /**
          * NeoLoad JavaScript in the conventions of the Playwright runtime, where variables keep their NeoLoad names
@@ -840,86 +808,12 @@ class PlaywrightGenerator {
             markActed()
         }
 
-        fun postedFields(r: Request): List<Pair<String, String>> {
-            // form request: NeoLoad keeps the fields decoded, nothing to split or decode
-            if (r.formParams.isNotEmpty()) return r.formParams.map { it.name to it.value }
-            val body = r.body?.trim() ?: return emptyList()
-            if (body.startsWith("{")) {
-                return runCatching {
-                    val out = mutableListOf<Pair<String, String>>()
-                    fun leaves(key: String, n: com.fasterxml.jackson.databind.JsonNode, depth: Int) {
-                        when {
-                            n.isValueNode -> if (key.isNotEmpty()) out += key to n.asText()
-                            n.isObject && depth < 3 -> n.fields().forEach { leaves(it.key, it.value, depth + 1) }
-                        }
-                    }
-                    leaves("", com.fasterxml.jackson.databind.ObjectMapper().readTree(body), 0)
-                    out
-                }.getOrDefault(emptyList())
-            }
-            if (!body.contains('=') || body.contains('\n')) return emptyList()
-            return body.split('&').mapNotNull { p ->
-                val i = p.indexOf('=')
-                if (i <= 0) null else decode(p.substring(0, i)) to decode(p.substring(i + 1))
-            }
-        }
-
-        fun decode(s: String) = runCatching { URLDecoder.decode(s.replace("\${", "\u0000"), "UTF-8").replace("\u0000", "\${") }.getOrDefault(s)
-
-        fun absolute(r: Request): String? {
-            if (r.url.startsWith("http")) return r.url
-            val server = servers.getServer(r) ?: return null
-            return server.toBaseUrl() + (if (r.url.startsWith("/")) r.url else "/" + r.url)
-        }
-
-        fun readDoc(r: Request): Doc? {
-            val base = recordedBase ?: return null
-            val file = r.recordedResponseFile?.let { base.resolve(it) } ?: return null
-            if (!Files.isRegularFile(file) || Files.size(file) > 5_000_000) return null
-            val text = runCatching { String(Files.readAllBytes(file), StandardCharsets.UTF_8) }.getOrNull() ?: return null
-            if (!text.trimStart().startsWith("<") && !recordedType(r).contains("html")) return null
-            val url = absolute(r) ?: return null
-            return runCatching { Doc(url, Jsoup.parse(text, url)) }.getOrNull()
-        }
-
-        /** href (as written in the page) of a link of [doc] pointing to [target] (same path and query). */
-        fun findLink(doc: Doc, target: String): String? {
-            val want = norm(target) ?: return null
-            for (a in doc.html.select("a[href]")) {
-                val abs = a.absUrl("href")
-                if (abs.isNotEmpty() && norm(abs) == want) return a.attr("href")
-            }
-            return null
-        }
-
-        fun norm(url: String): String? = runCatching {
-            val u = URI(url.replace(" ", "%20").substringBefore('#'))
-            (u.rawPath ?: "/").ifEmpty { "/" } + (u.rawQuery?.let { "?$it" } ?: "")
-        }.getOrNull()
-
-        /** Form of the recorded page that matches the POST: same action path, most posted fields. */
-        fun findForm(doc: Doc, r: Request, names: List<String>): Pair<String, Element>? {
-            val target = absolute(r)?.let { norm(it)?.substringBefore('?') } ?: pathOf(r.url)
-            val forms = doc.html.select("form")
-            var best: Pair<String, Element>? = null
-            var bestScore = 0
-            forms.forEachIndexed { i, f ->
-                val action = f.absUrl("action").ifEmpty { doc.url }
-                val samePath = norm(action)?.substringBefore('?') == target
-                val overlap = names.count { n -> f.selectFirst("[name=\"${n.replace("\"", "\\\"")}\"]") != null }
-                val score = (if (samePath) 100 else 0) + overlap
-                if ((samePath || overlap > 0) && score > bestScore) {
-                    bestScore = score
-                    val locator = when {
-                        f.id().isNotEmpty() -> "form#${f.id()}"
-                        f.attr("action").isNotEmpty() -> "form[action=\"${f.attr("action").replace("\"", "\\\"")}\"]"
-                        f.attr("name").isNotEmpty() -> "form[name=\"${f.attr("name")}\"]"
-                        else -> "form >> nth=$i"
-                    }
-                    best = locator to f
-                }
-            }
-            return best
-        }
+        fun postedFields(r: Request): List<Pair<String, String>> = rec.postedFields(r)
+        fun decode(s: String) = rec.decode(s)
+        fun absolute(r: Request): String? = rec.absolute(r)
+        fun readDoc(r: Request): Doc? = rec.readDoc(r)
+        fun findLink(doc: Doc, target: String): String? = rec.findLink(doc, target)
+        fun norm(url: String): String? = rec.norm(url)
+        fun findForm(doc: Doc, r: Request, names: List<String>): Pair<String, Element>? = rec.findForm(doc, r, names)
     }
 }

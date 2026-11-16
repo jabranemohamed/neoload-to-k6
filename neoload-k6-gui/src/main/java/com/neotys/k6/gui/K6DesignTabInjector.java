@@ -58,6 +58,7 @@ final class K6DesignTabInjector {
             panels.add(new K6LivePanel(K6LivePanel.Flavor.SQL));
             panels.add(new K6LivePanel(K6LivePanel.Flavor.SAP));
             panels.add(new K6LivePanel(K6LivePanel.Flavor.PLAYWRIGHT));
+            panels.add(new K6LivePanel(K6LivePanel.Flavor.GHERKIN));
         }
         tryInject();
         hookTrees();
@@ -484,7 +485,7 @@ final class K6DesignTabInjector {
 
     // =====================================================================
     // Debug channel (no UI automation needed): ~/.neotys/neoload-k6-cmd.request, one command per line:
-    //   tab | tab-kafka | tab-sql | tab-sap   select a K6 tab     tab-userpaths     back to User Paths
+    //   tab | tab-kafka | tab-sql | tab-sap | tab-gherkin   select a K6 tab     tab-userpaths     back to User Paths
     //   select A|B|C      select a node of NeoLoad's User Path tree by labels (e.g. MyPath|Actions|Tx|/login)
     //   k6select A|B      select a node of the displayed K6 panel's own tree (e.g. Configuration Kafka|Identifiants SASL)
     //   k6validate        open « Check User Path K6 »    k6check   open « Vérifier la conversion » of the displayed K6 panel
@@ -581,6 +582,8 @@ final class K6DesignTabInjector {
                 } else if (c.equals("cmpclose")) {
                     K6CompareDialog d = K6CompareDialog.current();
                     if (d != null) d.dispose();
+                } else if (c.equals("tab-gherkin") && tabs != null) {
+                    tabs.setSelectedComponent(panelOf(K6LivePanel.Flavor.GHERKIN));
                 } else if (c.equals("tab-playwright") && tabs != null) {
                     tabs.setSelectedComponent(panelOf(K6LivePanel.Flavor.PLAYWRIGHT));
                 } else if (c.startsWith("pwmode ")) {
