@@ -742,8 +742,15 @@ k6-export/
 ├── config/proxy.env                        # Proxy (PROXY_URL, PROXY_USER, NO_PROXY, TLS), jamais le mot de passe
 ├── run.sh / run.ps1                        # Lanceurs : chargent config/proxy.env puis k6 run
 ├── README.md                               # Instructions d'exécution
-└── conversion-report.json                  # Rapport de conversion
+├── error.log                               # Toutes les erreurs / avertissements / infos de la conversion (ERROR, WARNING, INFO), groupés par élément NeoLoad
+└── conversion-report.json                  # Rapport de conversion (JSON)
 ```
+
+`error.log` (`ReportGenerator.generateErrorLog`, écrit avec `conversion-report.json` quand `generateReport` est vrai : export
+GUI, onglet K6, CLI ; pas pour les exports de vérification) : en-tête (projet, sortie, date, bilan), puis sections
+« ERREURS — non converti », « AVERTISSEMENTS — à revoir », « INFORMATIONS », chaque section groupée par `source`
+(`[UserPath[x] > …]`, `[Projet]` pour les remarques globales), puis « PARCOURS NON EXPORTÉS ». Le journal d'export GUI
+et la CLI renvoient vers ce fichier (`[ERREUR] N erreur(s) de conversion — …error.log`).
 
 ### Exécuter un script K6 généré
 

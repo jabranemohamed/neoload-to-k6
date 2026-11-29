@@ -204,7 +204,8 @@ k6-export/
 ├── config/proxy.env           # proxy des scripts (PROXY_URL, PROXY_USER, NO_PROXY, TLS) — jamais le mot de passe
 ├── run.sh / run.ps1           # lanceurs : chargent config/proxy.env puis k6 run
 ├── README.md                  # comment lancer, variables d'environnement
-└── conversion-report.json     # statistiques, avertissements, erreurs
+├── error.log                  # toutes les erreurs et avertissements de la conversion, par élément NeoLoad
+└── conversion-report.json     # statistiques, avertissements, erreurs (JSON)
 ```
 
 ```bash

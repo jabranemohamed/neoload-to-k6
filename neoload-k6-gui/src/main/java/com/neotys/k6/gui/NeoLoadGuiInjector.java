@@ -853,6 +853,11 @@ public class NeoLoadGuiInjector {
                     }
                 }
 
+                long errorCount = report.getWarnings().stream().filter(w -> w.getLevel() == com.neotys.k6.converter.WarningLevel.ERROR).count();
+                appendLog.accept("");
+                appendLog.accept((errorCount > 0 ? "[ERREUR] " + errorCount + " erreur(s) de conversion — " : "[OK] ")
+                        + "toutes les erreurs et avertissements sont dans " + outputDir + File.separator + "error.log");
+
                 // Log generated files
                 appendLog.accept("");
                 appendLog.accept("[OK] Fichiers générés :");

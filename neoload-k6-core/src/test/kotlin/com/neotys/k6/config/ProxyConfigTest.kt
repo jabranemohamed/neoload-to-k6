@@ -117,7 +117,11 @@ class ProxyConfigTest {
         assertThat(out.resolve("run.sh")).exists()
         assertThat(out.resolve("run.ps1")).exists()
         assertThat(Files.readString(out.resolve("run.ps1"))).contains("\r\n", "Read-Host -AsSecureString")
-        assertThat(Files.readString(out.resolve("README.md"))).contains("config/proxy.env", "GRDF Zscaler", "never written")
+        assertThat(Files.readString(out.resolve("README.md"))).contains("config/proxy.env", "GRDF Zscaler", "never written", "error.log")
+        // error.log: header with the counts, one section per level, grouped by NeoLoad element
+        val errorLog = Files.readString(out.resolve("error.log"))
+        assertThat(errorLog).startsWith("# error.log — conversion NeoLoad → k6").contains("# Bilan    :", "# Sortie   : $out")
+        assertThat(errorLog).containsAnyOf("AVERTISSEMENTS — à revoir", "INFORMATIONS", "ERREURS — non converti", "Aucune erreur ni avertissement")
         Files.list(out.resolve("scripts")).use { s -> s.forEach { assertThat(Files.readString(it)).doesNotContain("proxy.grdf.net", "PROXY") } }
 
         assumeTrue(!System.getProperty("os.name").lowercase().contains("win"), "run.sh needs sh")

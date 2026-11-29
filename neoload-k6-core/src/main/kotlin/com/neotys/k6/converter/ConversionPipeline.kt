@@ -294,6 +294,9 @@ class ConversionPipeline {
             generatedFiles.add("README.md")
         }
 
+        // error.log: every problem met during the conversion (ERROR / WARNING / INFO, grouped by NeoLoad element)
+        if (config.generateReport) generatedFiles.add("error.log")
+
         // Build report
         val report = ConversionReport(
             projectName = project.name,
@@ -309,6 +312,7 @@ class ConversionPipeline {
 
         // Write report
         if (config.generateReport) {
+            writer.writeFile("error.log", com.neotys.k6.output.ReportGenerator.generateErrorLog(report, config.projectDir, config.outputDir))
             writer.writeFile("conversion-report.json", report.toJsonString())
             generatedFiles.add("conversion-report.json")
         }

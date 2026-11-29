@@ -107,6 +107,8 @@ class NeoLoadToK6Command : CliktCommand(
             }
 
             echo()
+            val errors = report.warnings.count { it.level == com.neotys.k6.converter.WarningLevel.ERROR }
+            echo((if (errors > 0) "$errors conversion error(s): " else "") + "all errors and warnings are listed in $outputDir/error.log")
             echo("Conversion complete! Run your K6 scripts with:")
             echo("  cd $outputDir && ./run.sh scripts/<script-name>.js     (run.ps1 on Windows; proxy in config/proxy.env)")
 
