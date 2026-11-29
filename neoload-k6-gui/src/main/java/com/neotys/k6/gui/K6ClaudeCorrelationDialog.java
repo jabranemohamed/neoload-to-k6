@@ -297,7 +297,8 @@ class K6ClaudeCorrelationDialog extends JDialog {
         }
         String model = modelField.getText().trim();
         ClaudeCorrelation.Options o = new ClaudeCorrelation.Options(claudePath, k6, verify, check.envMap(), model.isEmpty() ? null : model,
-                keepNeoLoad.isSelected(), (Integer) iterations.getValue(), mask.isSelected(), ((Integer) timeout.getValue()).longValue());
+                keepNeoLoad.isSelected(), (Integer) iterations.getValue(), mask.isSelected(), ((Integer) timeout.getValue()).longValue(),
+                check.proxyBlocking(this));
         Path work = Paths.get(System.getProperty("java.io.tmpdir"), "neoload-k6-claude", userPath.replaceAll("[^A-Za-z0-9._-]+", "_"));
 
         ClaudeCorrelation corr = new ClaudeCorrelation();

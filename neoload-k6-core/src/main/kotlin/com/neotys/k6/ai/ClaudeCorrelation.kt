@@ -42,6 +42,8 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
         val maxIterations: Int = 5,
         val maskSecrets: Boolean = true,
         val timeoutMinutes: Long = 30,
+        /** Proxy: `k6/config/proxy.env` of the workspace; its variables are set for Claude Code (inherited by verify.sh → k6). */
+        val proxy: com.neotys.k6.config.ProxyConfig? = null,
     )
 
     data class Workspace(
@@ -119,7 +121,7 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
         // k6 export (lib/, data/) in validation mode, then the script of the chosen starting point
         val k6Dir = workDir.resolve("k6")
         pipeline.execute(ConversionConfig(projectDir = projectDir, outputDir = k6Dir, userPathFilter = setOf(userPathName),
-            generateReadme = false, generateReport = false, validationTags = true))
+            generateReadme = false, generateReport = false, validationTags = true, proxy = options.proxy))
         val script = k6Dir.resolve("scripts").resolve("${SanitizeName.toFileName(userPathName)}.js")
         val start = if (options.keepNeoLoadExtractors) userPath else stripExtractors(userPath)
         val generated = K6Generator().generate(start, project, embedScenario = false, validationTags = true)
@@ -205,6 +207,12 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
         // Windows names it "Path": find the key whatever its case, or Claude Code would lose the rest of the PATH
         val pathKey = env.keys.firstOrNull { it.equals("PATH", ignoreCase = true) } ?: "PATH"
         env[pathKey] = (dirs + listOf(env[pathKey] ?: "")).joinToString(File.pathSeparator)
+        // proxy of the replays: k6/config/proxy.env, applied here so that `sh verify.sh` → VerifyMain → k6 inherit it
+        // (Claude Code itself then reaches its API through this proxy, which an enterprise network requires anyway)
+        options.proxy?.let { p ->
+            val set = com.neotys.k6.config.EnvFile.applyTo(env, ws.dir.resolve("k6").resolve(com.neotys.k6.config.ProxyConfig.FILE), p.password)
+            if (set.isNotEmpty()) onEvent(Event("Proxy", "Rejeux k6 et Claude Code via le proxy " + p.describe()))
+        }
         var turns = 0
         var cost: Double? = null
         var finalText = ""
@@ -311,7 +319,7 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
     @Volatile private var lastTraces: List<K6Validator.Trace> = emptyList()
 
     private fun check(script: Path, options: Options, workDir: Path): CheckSummary {
-        val r = K6Validator().checkScript(script, options.k6Binary, options.env, 300, workDir)
+        val r = K6Validator().checkScript(script, options.k6Binary, options.env, 300, workDir, 65_536, {}, options.proxy)
         lastTraces = r.traces
         return summarize(r)
     }

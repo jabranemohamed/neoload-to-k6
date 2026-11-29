@@ -234,7 +234,8 @@ et peut modifier les variables d'un autre compte.
 
 Ne pas confondre avec le champ **Variables (--env)** de **Check User Path K6 → Options…** : ces valeurs sont passées à
 k6 en `--env NOM=valeur`, donc lisibles **seulement par le script** (`__ENV.NOM`), pas comme variables du processus
-k6. Elles servent pour `SAP_PASSWORD`, `BASE_URL_*`, `SAPGUI_MODE`… mais **pas pour le proxy** de k6. Elles valent pour
+k6. Elles servent pour `SAP_PASSWORD`, `BASE_URL_*`, `SAPGUI_MODE`… mais **pas pour le proxy** de k6, qui a sa propre
+section **Proxy** dans les mêmes options (voir « Proxy d'entreprise », section 6). Elles valent pour
 le Check User Path K6, Compare, **Lancer** et la corrélation. Le champ est découpé sur les espaces, sans guillemets
 possibles : une valeur ne peut pas contenir d'espace.
 
@@ -282,10 +283,15 @@ n'est plus recherché ensuite. Si k6 est déplacé, vider ou corriger le champ.
 
 **Proxy d'entreprise** : k6 lit uniquement `HTTPS_PROXY`, `HTTP_PROXY` et `NO_PROXY` dans son environnement ; le proxy
 système de Windows et les scripts PAC / WPAD ne sont pas utilisés. Demander l'adresse explicite du proxy
-(`http://hote:port`). Un proxy authentifié n'est possible qu'en Basic (`http://utilisateur:motdepasse@hote:port`, mot de
-passe en clair dans la variable) ; un proxy NTLM / Kerberos demande un relais local (Px, CNTLM…). Mettre les hôtes de
-recette joignables en direct dans `NO_PROXY` (ex. `.grdf.net,localhost`). Définir ces variables comme variables
-utilisateur persistantes (section 5), puis relancer NeoLoad.
+(`http://hote:port`). Un proxy authentifié n'est possible qu'en Basic ; un proxy NTLM / Kerberos demande un relais local
+(Px, CNTLM…). Le proxy se règle dans **Check User Path K6 → Options… → Proxy** : soit un proxy des **Préférences de
+NeoLoad** (Préférences → Proxy → Proxies list ; le mot de passe enregistré par NeoLoad est déchiffré par le plugin, sinon
+demandé une fois par session), soit un **proxy k6** créé par **Gérer…** (hôte, port, utilisateur, mot de passe mémorisé
+ou demandé, hôtes sans proxy comme `*.grdf.net`, case TLS pour Zscaler, bouton **Tester**). Ce choix vaut pour tous les
+rejeux (Check User Path K6, Compare, Lancer, corrélation Claude, Playwright) et il est **exporté** dans
+`config/proxy.env` (jamais le mot de passe) : les lanceurs `run.ps1` / `run.sh` du dossier exporté l'appliquent avant
+`k6 run` (`.\run.ps1 scripts\x.js`, `$env:PROXY_PASSWORD` ou saisie masquée). Plus besoin de `HTTPS_PROXY` en variable
+Windows pour k6 ; elle reste utile pour `winget`, `npm` et Claude Code (section 5).
 
 **Lancer** (vue Runtime) démarre `k6 run` avec son API REST sur `localhost` (port libre choisi au hasard). « Arrêter »
 et la durée max passent par cette API ; si k6 n'a pas fini 60 s après la demande, le plugin le tue (`teardown()` et

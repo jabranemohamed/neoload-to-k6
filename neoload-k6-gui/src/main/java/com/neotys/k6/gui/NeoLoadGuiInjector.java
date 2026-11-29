@@ -661,6 +661,23 @@ public class NeoLoadGuiInjector {
         gbc.gridx = 0; gbc.gridy = 4; gbc.gridwidth = 3;
         mainPanel.add(new JLabel("<html><b>Vide = exporter tous les parcours</b></html>"), gbc);
 
+        // Proxy written to config/proxy.env of the export (applied by run.sh / run.ps1): the one of the Check User Path K6 options
+        gbc.gridx = 0; gbc.gridy = 5; gbc.gridwidth = 1;
+        mainPanel.add(new JLabel("Proxy :"), gbc);
+        JComboBox<String> proxyCombo = new JComboBox<>();
+        proxyCombo.addItem("Aucun");
+        for (com.neotys.k6.config.ProxyConfig c : NeoLoadProxyAccess.list()) proxyCombo.addItem("NeoLoad : " + c.getName());
+        for (String n : ProxyStore.names()) proxyCombo.addItem("k6 : " + n);
+        K6CheckOptionsDialog.Options checkOptions = K6CheckOptionsDialog.Options.load();
+        if (checkOptions.proxyMode.equals("neoload")) proxyCombo.setSelectedItem("NeoLoad : " + checkOptions.proxyName);
+        else if (checkOptions.proxyMode.equals("custom")) proxyCombo.setSelectedItem("k6 : " + checkOptions.proxyName);
+        proxyCombo.setToolTipText("Écrit dans config/proxy.env (jamais le mot de passe) ; les lanceurs run.sh / run.ps1 l'appliquent avant k6 run");
+        gbc.gridx = 1; gbc.gridwidth = 2; gbc.weightx = 1;
+        mainPanel.add(proxyCombo, gbc);
+        gbc.gridx = 0; gbc.gridy = 6; gbc.gridwidth = 3;
+        mainPanel.add(new JLabel("<html><font color='#6e6e6e'>Le proxy est exporté dans <code>config/proxy.env</code>, appliqué par <code>run.sh</code> / "
+                + "<code>run.ps1</code> ; le mot de passe n'est jamais écrit.</font></html>"), gbc);
+
         dialog.add(mainPanel, BorderLayout.CENTER);
 
         // Buttons
@@ -669,7 +686,13 @@ public class NeoLoadGuiInjector {
         cancelBtn.addActionListener(e -> dialog.dispose());
         JButton exportBtn = new JButton("  Exporter  ");
         exportBtn.setFont(exportBtn.getFont().deriveFont(Font.BOLD));
-        exportBtn.addActionListener(e -> { dialog.dispose(); runExport(projectField.getText(), userPathField.getText(), outputField.getText()); });
+        exportBtn.addActionListener(e -> {
+            String sel = String.valueOf(proxyCombo.getSelectedItem());
+            com.neotys.k6.config.ProxyConfig proxy = sel.startsWith("NeoLoad : ") ? NeoLoadProxyAccess.find(sel.substring("NeoLoad : ".length()))
+                    : sel.startsWith("k6 : ") ? ProxyStore.find(sel.substring("k6 : ".length())) : null;
+            dialog.dispose();
+            runExport(projectField.getText(), userPathField.getText(), outputField.getText(), proxy);
+        });
         btnPanel.add(cancelBtn);
         btnPanel.add(exportBtn);
         dialog.add(btnPanel, BorderLayout.SOUTH);
@@ -677,7 +700,7 @@ public class NeoLoadGuiInjector {
         dialog.setVisible(true);
     }
 
-    private static void runExport(String projectDir, String filter, String outputDir) {
+    private static void runExport(String projectDir, String filter, String outputDir, com.neotys.k6.config.ProxyConfig proxy) {
         // Create export dialog with log panel
         JDialog progress = new JDialog(mainFrame, "Export K6", false);
         progress.setSize(700, 450);
@@ -754,10 +777,11 @@ public class NeoLoadGuiInjector {
 
                 appendLog.accept("[INFO] Parsing du projet NeoLoad...");
 
+                appendLog.accept("[INFO] Proxy (config/proxy.env) : " + (proxy == null ? "aucun" : proxy.describe()));
                 com.neotys.k6.converter.ConversionConfig config =
                     new com.neotys.k6.converter.ConversionConfig(
                         Paths.get(projectDir), Paths.get(outputDir),
-                        filterSet, null, true, true, true, true, null);
+                        filterSet, null, true, true, true, true, null, false, java.util.Collections.emptySet(), proxy);
 
                 NeoLoadK6Agent.log("Config created, running pipeline...");
                 com.neotys.k6.converter.ConversionPipeline pipeline =

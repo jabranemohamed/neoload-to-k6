@@ -1,5 +1,7 @@
 package com.neotys.k6.validate
 
+import com.neotys.k6.config.EnvFile
+import com.neotys.k6.config.ProxyConfig
 import com.neotys.k6.converter.ConversionConfig
 import com.neotys.k6.converter.ConversionPipeline
 import com.neotys.k6.transform.SanitizeName
@@ -442,6 +444,8 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
         bodyLimit: Int = 262_144,
         onPhase: (Phase) -> Unit = {},
         onLog: (String) -> Unit = {},
+        /** Proxy of the replay: written to `config/proxy.env` of the export and applied to k6's environment like the launchers. */
+        proxy: ProxyConfig? = null,
     ): Result {
         val started = System.currentTimeMillis()
         val log = StringBuilder()
@@ -457,6 +461,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
             generateReport = false,
             validationTags = true,
             validationIgnoreExtensions = ignoreExtensions,
+            proxy = proxy,
         ))
         val script = outDir.resolve("scripts").resolve("${SanitizeName.toFileName(userPathName)}.js")
         if (!Files.exists(script)) {
@@ -465,7 +470,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
                 System.currentTimeMillis() - started, emptyList())
         }
         if (skipThinkTimes) withoutThinkTimes(script)
-        return runScript(userPathName, script, k6Binary, env, timeoutSeconds, workDir, iterations, bodyLimit, onPhase, onLog, started, log)
+        return runScript(userPathName, script, k6Binary, env, timeoutSeconds, workDir, iterations, bodyLimit, onPhase, onLog, started, log, proxy)
     }
 
     /**
@@ -481,6 +486,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
         workDir: Path = Files.createTempDirectory("neoload-k6-check-"),
         bodyLimit: Int = 65_536,
         onLog: (String) -> Unit = {},
+        proxy: ProxyConfig? = null,
     ): Result {
         val copy = script.resolveSibling(".check-" + script.fileName.toString())
         Files.copy(script, copy, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
@@ -488,7 +494,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
             withoutThinkTimes(copy)
             Files.createDirectories(workDir)
             return runScript(script.fileName.toString(), copy, k6Binary, env, timeoutSeconds, workDir, 1, bodyLimit, {}, onLog,
-                System.currentTimeMillis(), StringBuilder())
+                System.currentTimeMillis(), StringBuilder(), proxy)
         } finally {
             Files.deleteIfExists(copy)
         }
@@ -497,10 +503,21 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
     private fun runScript(
         userPathName: String, script: Path, k6Binary: String, env: Map<String, String>, timeoutSeconds: Long, workDir: Path,
         iterations: Int, bodyLimit: Int, onPhase: (Phase) -> Unit, onLog: (String) -> Unit, started: Long, log: StringBuilder,
+        proxy: ProxyConfig? = null,
     ): Result {
         fun logLine(s: String) { log.appendLine(s); onLog(s) }
         val outDir = script.parent.parent ?: script.parent
         val scriptText = runCatching { Files.readString(script) }.getOrNull()
+        // the proxy goes through config/proxy.env of the export, applied to k6's environment like run.sh / run.ps1 would
+        val envFile = outDir.resolve(ProxyConfig.FILE)
+        runCatching {
+            Files.createDirectories(envFile.parent)
+            Files.writeString(envFile, ProxyConfig.envFile(proxy))
+        }
+        val processEnv = EnvFile.proxyEnvironment(EnvFile.parse(ProxyConfig.envFile(proxy)), proxy?.password)
+        logLine("# Proxy : " + (proxy?.describe() ?: "aucun") + (if (processEnv.isEmpty()) "" else " → " +
+            EnvFile.mask(processEnv).filterKeys { it == "HTTPS_PROXY" || it == "NO_PROXY" || it == "K6_INSECURE_SKIP_TLS_VERIFY" }
+                .entries.joinToString(" ") { (k, v) -> "$k=$v" }))
         val envArgs = (env + ("NL_BODY_LIMIT" to bodyLimit.toString())).flatMap { (k, v) -> listOf("--env", "$k=$v") }
         // SAP GUI script: k6 built with xk6-sapgui (simulation outside Windows)
         val k6Binary = binaryFor(scriptText, k6Binary).also { b ->
@@ -512,7 +529,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
         onPhase(Phase.INSPECT)
         val inspectCmd = listOf(k6Binary, "inspect") + envArgs + listOf(script.toString())
         logLine("$ " + inspectCmd.joinToString(" ") { if (it.contains(' ')) "'$it'" else it })
-        val inspect = exec(inspectCmd, outDir, 120, ::logLine)
+        val inspect = exec(inspectCmd, outDir, 120, ::logLine, processEnv)
         if (inspect.timedOut || inspect.exitCode != 0) {
             val error = firstError(log.toString()) ?: "k6 inspect a échoué (code ${inspect.exitCode})"
             return Result(userPathName, script, false, false, inspect.exitCode, inspect.timedOut, emptyList(), emptyList(), 0,
@@ -530,7 +547,7 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
             "--console-output", consoleOut.toString()) + envArgs + listOf(script.toString())
         logLine("")
         logLine("$ " + runCmd.joinToString(" ") { if (it.contains(' ')) "'$it'" else it })
-        val run = exec(runCmd, outDir, timeoutSeconds, ::logLine)
+        val run = exec(runCmd, outDir, timeoutSeconds, ::logLine, processEnv)
         val (requests, checks, iterationsDone) = if (Files.exists(jsonOut)) {
             Files.newBufferedReader(jsonOut).use { parseJsonOutput(it.lineSequence()) }
         } else Triple(emptyList(), emptyList(), 0)
@@ -565,9 +582,10 @@ class K6Validator(private val pipeline: ConversionPipeline = ConversionPipeline(
 
     private data class Exec(val exitCode: Int, val timedOut: Boolean)
 
-    private fun exec(cmd: List<String>, dir: Path, timeoutSeconds: Long, onLine: (String) -> Unit): Exec {
+    private fun exec(cmd: List<String>, dir: Path, timeoutSeconds: Long, onLine: (String) -> Unit, env: Map<String, String> = emptyMap()): Exec {
         val pb = ProcessBuilder(cmd).directory(dir.toFile()).redirectErrorStream(true)
         pb.environment()["K6_NO_USAGE_REPORT"] = "true"
+        pb.environment().putAll(env)
         val process = pb.start()
         val reader = Thread {
             process.inputStream.bufferedReader().useLines { lines -> lines.forEach(onLine) }

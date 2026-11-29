@@ -46,6 +46,22 @@ class NeoLoadToK6Command : CliktCommand(
 
     private val verbose: Boolean by option("--verbose", "-v", help = "Show detailed conversion output").flag()
 
+    private val proxy: String? by option("--proxy", help = "Proxy written to config/proxy.env for the launchers (http://host:port)")
+
+    private val proxyUser: String? by option("--proxy-user", help = "Proxy user (the password is never written: PROXY_PASSWORD at run time)")
+
+    private val noProxy: String? by option("--no-proxy", help = "Hosts reached without the proxy, comma-separated (*.grdf.net, 10.0.0.0/8)")
+
+    private val insecureTls: Boolean by option("--insecure-tls", help = "K6_INSECURE_SKIP_TLS_VERIFY=true in config/proxy.env").flag()
+
+    private fun proxyConfig(): com.neotys.k6.config.ProxyConfig? {
+        val url = proxy?.trim()?.ifEmpty { null } ?: return null
+        val exclusions = noProxy?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
+        return com.neotys.k6.config.ProxyConfig.fromEnvFile(mapOf("PROXY_URL" to url, "PROXY_USER" to proxyUser.orEmpty(),
+            "NO_PROXY" to exclusions.joinToString(","), "K6_INSECURE_SKIP_TLS_VERIFY" to insecureTls.toString()))
+            ?: throw IllegalArgumentException("--proxy attend http://hote:port, reçu « $url »")
+    }
+
     override fun run() {
         echo("NeoLoad to K6 Converter v1.0.0")
         echo("Project: $projectDir")
@@ -66,6 +82,7 @@ class NeoLoadToK6Command : CliktCommand(
             generateReadme = !noReadme,
             generateReport = true,
             baseUrlOverride = baseUrl,
+            proxy = proxyConfig(),
         )
 
         try {
@@ -91,7 +108,7 @@ class NeoLoadToK6Command : CliktCommand(
 
             echo()
             echo("Conversion complete! Run your K6 scripts with:")
-            echo("  k6 run ${outputDir}/scripts/<script-name>.js")
+            echo("  cd $outputDir && ./run.sh scripts/<script-name>.js     (run.ps1 on Windows; proxy in config/proxy.env)")
 
         } catch (e: SystemExitException) {
             throw e

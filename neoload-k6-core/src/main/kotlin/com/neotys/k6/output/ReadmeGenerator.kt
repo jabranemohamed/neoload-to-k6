@@ -123,6 +123,38 @@ object ReadmeGenerator {
         }
         sb.appendLine()
 
+        sb.appendLine("## Proxy and environment (`config/proxy.env`, `run.sh`, `run.ps1`)")
+        sb.appendLine()
+        sb.appendLine("k6 has no proxy option: it only reads `HTTP_PROXY`, `HTTPS_PROXY` and `NO_PROXY` from its environment")
+        sb.appendLine("(no PAC script, no system proxy, Basic authentication only). The proxy therefore lives in a separate file,")
+        sb.appendLine("`config/proxy.env`, that the launchers apply before `k6 run`:")
+        sb.appendLine()
+        sb.appendLine("```bash")
+        sb.appendLine("./run.sh scripts/<script-name>.js                          # macOS, Linux, Git Bash")
+        sb.appendLine(".\\run.ps1 scripts\\<script-name>.js                        # Windows PowerShell")
+        sb.appendLine("./run.sh --env-file config/recette.env scenarios/<scenario>.js   # another environment file")
+        sb.appendLine("```")
+        sb.appendLine()
+        val p = config.proxy
+        if (p != null && p.unsupported == null) {
+            sb.appendLine("Exported proxy: **${p.name}** (`${p.url}`" + (if (p.login.isNullOrBlank()) "" else ", user `${p.login}`") + ").")
+        } else if (p != null) {
+            sb.appendLine("The NeoLoad proxy **${p.name}** cannot be used by k6 (${p.unsupported}): set `PROXY_URL` by hand.")
+        } else {
+            sb.appendLine("No proxy was exported (`PROXY_URL` is empty): the launchers run k6 directly.")
+        }
+        sb.appendLine()
+        sb.appendLine("| `config/proxy.env` | Meaning |")
+        sb.appendLine("|---|---|")
+        sb.appendLine("| `PROXY_URL` | `http://host:port`; empty = no proxy |")
+        sb.appendLine("| `PROXY_USER` | proxy user (Basic). The password is **never written**: `PROXY_PASSWORD` in the environment, asked by the launcher otherwise |")
+        sb.appendLine("| `NO_PROXY` | hosts reached directly, comma-separated (`.grdf.net` = the domain and its subdomains) |")
+        sb.appendLine("| `K6_INSECURE_SKIP_TLS_VERIFY` | `true` behind a proxy that inspects TLS and whose certificate k6 does not trust |")
+        sb.appendLine()
+        sb.appendLine("Copy the file (`config/recette.env`, `config/prod.env`) to keep one configuration per environment.")
+        sb.appendLine("`K6_BINARY` selects another k6 binary (xk6 build).")
+        sb.appendLine()
+
         sb.appendLine("## Environment Variables")
         sb.appendLine()
         sb.appendLine("| Variable | Description | Default |")
@@ -144,9 +176,13 @@ object ReadmeGenerator {
         sb.appendLine("```")
         sb.appendLine(".")
         sb.appendLine("├── scripts/          # K6 test scripts (one per User Path)")
+        sb.appendLine("├── scenarios/        # K6 scenario files (populations, load policies)")
         sb.appendLine("├── lib/              # Helper modules")
         sb.appendLine("│   └── helpers.js    # Utility functions")
         sb.appendLine("├── data/             # CSV/data files (if any)")
+        sb.appendLine("├── config/")
+        sb.appendLine("│   └── proxy.env     # Proxy configuration applied by the launchers (no password)")
+        sb.appendLine("├── run.sh / run.ps1  # Launchers: load config/proxy.env, then k6 run")
         sb.appendLine("├── README.md         # This file")
         sb.appendLine("└── conversion-report.json  # Detailed conversion report")
         sb.appendLine("```")

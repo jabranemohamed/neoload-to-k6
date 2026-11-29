@@ -35,6 +35,10 @@ class K6CheckOptionsDialog extends JDialog {
         boolean ignoreStatic = true;
         final Set<String> families = new LinkedHashSet<>(Arrays.asList("css", "images", "icons"));
         String otherExtensions = "";
+        /** "none", "neoload" (a proxy of NeoLoad's preferences) or "custom" (a proxy of the plugin, "Proxys k6"). */
+        String proxyMode = "none";
+        String proxyName = "";
+        boolean insecureTls = false;
 
         static Options load() {
             Options o = new Options();
@@ -57,7 +61,56 @@ class K6CheckOptionsDialog extends JDialog {
                 for (String f : fam.split(",")) if (!f.isBlank()) o.families.add(f.trim());
             }
             o.otherExtensions = PREFS.get("otherExtensions", "");
+            o.proxyMode = PREFS.get("proxyMode", "none");
+            o.proxyName = PREFS.get("proxyName", "");
+            o.insecureTls = PREFS.getBoolean("insecureTls", false);
             return o;
+        }
+
+        /**
+         * The proxy of the replays, with its password (decrypted from NeoLoad, remembered, or asked once per
+         * session); null when no proxy is chosen, when it no longer exists, or when the password prompt was
+         * cancelled. Call it on the event thread before starting a run.
+         */
+        com.neotys.k6.config.ProxyConfig proxy(java.awt.Component parent) {
+            com.neotys.k6.config.ProxyConfig base = baseProxy();
+            if (base == null) return null;
+            if (base.getUnsupported() != null) {
+                NeoLoadK6Agent.log("Proxy " + base.getName() + " not usable by k6: " + base.getUnsupported());
+                return null;
+            }
+            com.neotys.k6.config.ProxyConfig full = NeoLoadProxyAccess.withPassword(base, parent);
+            if (full == null) return null;
+            return insecureTls == full.getInsecureTls() ? full : full.copy(full.getName(), full.getHost(), full.getPort(), full.getLogin(), full.getPassword(),
+                    full.getExclusions(), insecureTls, full.getSource(), full.getUnsupported(), full.getEncryptedPassword());
+        }
+
+        /** {@link #proxy} from any thread: the password prompt, if any, is shown on the event thread. */
+        com.neotys.k6.config.ProxyConfig proxyBlocking(java.awt.Component parent) {
+            if (SwingUtilities.isEventDispatchThread()) return proxy(parent);
+            final com.neotys.k6.config.ProxyConfig[] out = new com.neotys.k6.config.ProxyConfig[1];
+            try {
+                SwingUtilities.invokeAndWait(() -> out[0] = proxy(parent));
+            } catch (Exception e) {
+                NeoLoadK6Agent.log("proxy resolution: " + e);
+            }
+            return out[0];
+        }
+
+        /** The chosen proxy without password resolution (for labels and the export), or null. */
+        com.neotys.k6.config.ProxyConfig baseProxy() {
+            switch (proxyMode) {
+                case "neoload": return NeoLoadProxyAccess.find(proxyName);
+                case "custom": return ProxyStore.find(proxyName);
+                default: return null;
+            }
+        }
+
+        /** "Proxy : GRDF (10.1.2.3:80)" or "sans proxy", for status bars. */
+        String proxyLabel() {
+            com.neotys.k6.config.ProxyConfig p = baseProxy();
+            if (p == null) return proxyMode.equals("none") ? "sans proxy" : "proxy « " + proxyName + " » introuvable";
+            return "proxy " + p.describe();
         }
 
         void save() {
@@ -72,6 +125,9 @@ class K6CheckOptionsDialog extends JDialog {
             PREFS.putBoolean("ignoreStatic", ignoreStatic);
             PREFS.put("staticFamilies", String.join(",", families));
             PREFS.put("otherExtensions", otherExtensions);
+            PREFS.put("proxyMode", proxyMode);
+            PREFS.put("proxyName", proxyName);
+            PREFS.putBoolean("insecureTls", insecureTls);
         }
 
         /** Extensions of the requests not played (".css"…), empty when the filter is off. */
@@ -119,6 +175,13 @@ class K6CheckOptionsDialog extends JDialog {
     private final Map<String, JCheckBox> familyBoxes = new LinkedHashMap<>();
     private final JTextField otherExt = new JTextField(18);
     private final JLabel countLabel = new JLabel(" ");
+    private final JRadioButton proxyNone = new JRadioButton("Aucun");
+    private final JRadioButton proxyNeoLoad = new JRadioButton("Proxy NeoLoad :");
+    private final JRadioButton proxyCustom = new JRadioButton("Proxy k6 :");
+    private final JComboBox<String> neoloadProxies = new JComboBox<>();
+    private final JComboBox<String> customProxies = new JComboBox<>();
+    private final JCheckBox insecureTls = new JCheckBox("Ignorer la vérification TLS (K6_INSECURE_SKIP_TLS_VERIFY=true)");
+    private final JLabel proxyPreview = new JLabel(" ");
 
     K6CheckOptionsDialog(Window owner, Options options, String userPath, List<com.neotys.k6.model.Request> requests) {
         super(owner, "Options du Check User Path K6", ModalityType.APPLICATION_MODAL);
@@ -135,6 +198,8 @@ class K6CheckOptionsDialog extends JDialog {
         JPanel sections = new JPanel();
         sections.setLayout(new BoxLayout(sections, BoxLayout.Y_AXIS));
         sections.add(executionSection());
+        sections.add(Box.createVerticalStrut(8));
+        sections.add(proxySection());
         sections.add(Box.createVerticalStrut(8));
         sections.add(playbackSection());
         sections.add(Box.createVerticalStrut(8));
@@ -275,6 +340,97 @@ class K6CheckOptionsDialog extends JDialog {
         return p;
     }
 
+    /**
+     * Proxy of the replays: none, one of NeoLoad's preferences, or one of the plugin ("Proxys k6"). It is written to
+     * config/proxy.env of every export and applied to k6 / Playwright exactly as run.sh / run.ps1 would.
+     */
+    private JPanel proxySection() {
+        JPanel p = section("Proxy");
+        ButtonGroup g = new ButtonGroup();
+        g.add(proxyNone); g.add(proxyNeoLoad); g.add(proxyCustom);
+        p.add(proxyNone, at(0, 0));
+        p.add(proxyNeoLoad, at(0, 1));
+        GridBagConstraints c = at(1, 1);
+        c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1;
+        neoloadProxies.setToolTipText("Proxys de Préférences → Proxy (liste « Proxies list ») de NeoLoad ; un proxy PAC / automatique n'est pas utilisable par k6");
+        p.add(neoloadProxies, c);
+        JButton reload = new JButton("Relire");
+        reload.setToolTipText("Relit la liste des proxys de NeoLoad (enregistrée quand on valide ses Préférences)");
+        reload.addActionListener(e -> { fillNeoLoadProxies(); updateProxyPreview(); });
+        p.add(reload, at(2, 1));
+        p.add(proxyCustom, at(0, 2));
+        c = at(1, 2);
+        c.fill = GridBagConstraints.HORIZONTAL; c.weightx = 1;
+        p.add(customProxies, c);
+        JButton manage = new JButton("Gérer…");
+        manage.setToolTipText("Créer, modifier ou tester les proxys k6 du plugin");
+        manage.addActionListener(e -> {
+            String sel = (String) customProxies.getSelectedItem();
+            new K6ProxyDialog(this).showDialog();
+            fillCustomProxies(sel);
+            if (customProxies.getItemCount() > 0 && !proxyNeoLoad.isSelected()) proxyCustom.setSelected(true);
+            updateProxyPreview();
+        });
+        p.add(manage, at(2, 2));
+        c = at(0, 3); c.gridwidth = 3;
+        p.add(insecureTls, c);
+        c = at(0, 4); c.gridwidth = 3; c.insets = new Insets(0, 8, 2, 6);
+        p.add(proxyPreview, c);
+        java.awt.event.ActionListener refresh = e -> updateProxyPreview();
+        proxyNone.addActionListener(refresh); proxyNeoLoad.addActionListener(refresh); proxyCustom.addActionListener(refresh);
+        neoloadProxies.addActionListener(e -> { if (neoloadProxies.getItemCount() > 0 && !proxyNone.isSelected()) proxyNeoLoad.setSelected(true); updateProxyPreview(); });
+        customProxies.addActionListener(e -> { if (customProxies.getItemCount() > 0 && !proxyNone.isSelected()) proxyCustom.setSelected(true); updateProxyPreview(); });
+        insecureTls.addActionListener(refresh);
+        return p;
+    }
+
+    private void fillNeoLoadProxies() {
+        String sel = (String) neoloadProxies.getSelectedItem();
+        neoloadProxies.removeAllItems();
+        for (com.neotys.k6.config.ProxyConfig c : NeoLoadProxyAccess.list()) {
+            neoloadProxies.addItem(c.getName());
+        }
+        if (sel != null) neoloadProxies.setSelectedItem(sel);
+        if (neoloadProxies.getItemCount() == 0) {
+            neoloadProxies.setToolTipText("Aucun proxy dans les Préférences de NeoLoad (Préférences → Proxy → Add, puis OK)");
+        }
+    }
+
+    private void fillCustomProxies(String select) {
+        customProxies.removeAllItems();
+        for (String n : ProxyStore.names()) customProxies.addItem(n);
+        if (select != null) customProxies.setSelectedItem(select);
+    }
+
+    private Options probeProxy() {
+        Options probe = new Options();
+        probe.proxyMode = proxyNeoLoad.isSelected() ? "neoload" : proxyCustom.isSelected() ? "custom" : "none";
+        probe.proxyName = proxyNeoLoad.isSelected() ? String.valueOf(neoloadProxies.getSelectedItem())
+                : proxyCustom.isSelected() ? String.valueOf(customProxies.getSelectedItem()) : "";
+        if ("null".equals(probe.proxyName)) probe.proxyName = "";
+        probe.insecureTls = insecureTls.isSelected();
+        return probe;
+    }
+
+    private void updateProxyPreview() {
+        Options probe = probeProxy();
+        com.neotys.k6.config.ProxyConfig c = probe.baseProxy();
+        String text;
+        if (probe.proxyMode.equals("none")) {
+            text = "<font color='#6e6e6e'>config/proxy.env : PROXY_URL vide, k6 joint les serveurs directement.</font>";
+        } else if (c == null) {
+            text = "<font color='#b00020'>Proxy « " + esc(probe.proxyName) + "» introuvable : choisir un proxy dans la liste.</font>";
+        } else if (c.getUnsupported() != null) {
+            text = "<font color='#b00020'>" + esc(c.getName()) + " : " + esc(c.getUnsupported()) + ".</font>";
+        } else {
+            text = "<font color='#6e6e6e'>config/proxy.env : PROXY_URL=" + esc(c.getUrl())
+                    + (c.getLogin() == null ? "" : " PROXY_USER=" + esc(c.getLogin()) + " (mot de passe "
+                    + (c.getSource() == com.neotys.k6.config.ProxyConfig.Source.NEOLOAD ? "déchiffré depuis NeoLoad" : c.getPassword() != null ? "mémorisé" : "demandé au lancement") + ")")
+                    + " NO_PROXY=" + esc(c.noProxy()) + (insecureTls.isSelected() ? " K6_INSECURE_SKIP_TLS_VERIFY=true" : "") + "</font>";
+        }
+        proxyPreview.setText("<html>" + text + "</html>");
+    }
+
     private void enableStatic() {
         boolean on = ignoreStatic.isSelected();
         familyBoxes.values().forEach(b -> b.setEnabled(on));
@@ -296,6 +452,19 @@ class K6CheckOptionsDialog extends JDialog {
         otherExt.setText(options.otherExtensions);
         enableStatic();
         updateCount();
+        fillNeoLoadProxies();
+        fillCustomProxies(null);
+        switch (options.proxyMode) {
+            case "neoload": proxyNeoLoad.setSelected(true); neoloadProxies.setSelectedItem(options.proxyName); break;
+            case "custom": proxyCustom.setSelected(true); customProxies.setSelectedItem(options.proxyName); break;
+            default:
+                proxyNone.setSelected(true);
+                // NeoLoad's "Application Proxy" is what its own Check User Path uses: offer it first
+                String app = NeoLoadProxyAccess.applicationProxy();
+                if (app != null) neoloadProxies.setSelectedItem(app);
+        }
+        insecureTls.setSelected(options.insecureTls);
+        updateProxyPreview();
     }
 
     private void apply() {
@@ -311,6 +480,10 @@ class K6CheckOptionsDialog extends JDialog {
         options.families.clear();
         familyBoxes.forEach((k, b) -> { if (b.isSelected()) options.families.add(k); });
         options.otherExtensions = otherExt.getText().trim();
+        Options probe = probeProxy();
+        options.proxyMode = probe.proxyMode;
+        options.proxyName = probe.proxyName;
+        options.insecureTls = probe.insecureTls;
         options.save();
     }
 

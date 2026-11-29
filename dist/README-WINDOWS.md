@@ -50,7 +50,10 @@ Fichiers de ce dossier (Java 21, identiques pour macOS et Windows ; les `.exe` n
 
 À savoir :
 
-- Proxy, `K6_BINARY`, `CLAUDE_CODE_PATH`… : variables **Windows persistantes** (pas celles d'une console), NeoLoad
+- `K6_BINARY`, `CLAUDE_CODE_PATH`… : variables **Windows persistantes** (pas celles d'une console), NeoLoad
   relancé ensuite. Le champ **Variables (--env)** des options ne règle pas le proxy de k6.
+- **Proxy** : **Check User Path K6 → Options… → Proxy** (un proxy des Préférences de NeoLoad, ou un proxy k6 créé par
+  **Gérer…**). Il sert à tous les rejeux et part dans `config\proxy.env` des exports, appliqué par `run.ps1` / `run.sh`
+  avant `k6 run` (mot de passe jamais écrit : `PROXY_PASSWORD` ou saisie masquée).
 - Playwright : Node.js LTS (`winget install OpenJS.NodeJS.LTS`). Claude Code : installé, connecté, et Git for Windows.
 - Mise à jour : NeoLoad fermé, `git pull`, recopier `neoload-k6-gui.jar` dans `extlib` (la ligne `-javaagent` ne change pas).

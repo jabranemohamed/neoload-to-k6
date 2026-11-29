@@ -36,6 +36,8 @@ class PlaywrightRunner {
         val skipExtensions: Set<String> = emptySet(),
         /** Browser mode: max wait for an awaited request, an element or a navigation (NL_WAIT_MS). */
         val waitSeconds: Long = DEFAULT_WAIT_SECONDS,
+        /** Proxy for the browser and the API requests (HTTPS_PROXY / NO_PROXY read by playwright.config.ts). */
+        val proxy: com.neotys.k6.config.ProxyConfig? = null,
     )
 
     data class PwStep(val title: String, val failed: Boolean, val durationMs: Long, val error: String?, val children: List<PwStep>, var shot: Path? = null)
@@ -92,11 +94,18 @@ class PlaywrightRunner {
 
     /** Writes a runnable Playwright project for [userPaths] (both modes unless [modes] says otherwise). */
     fun export(projectDir: Path, project: NeoLoadProject, userPaths: List<String>, out: Path,
-               modes: Set<PlaywrightMode> = setOf(PlaywrightMode.API, PlaywrightMode.BROWSER)): Export {
+               modes: Set<PlaywrightMode> = setOf(PlaywrightMode.API, PlaywrightMode.BROWSER),
+               proxy: com.neotys.k6.config.ProxyConfig? = null): Export {
         val files = mutableListOf<Path>()
         val warnings = mutableListOf<String>()
         val tests = out.resolve("tests")
         Files.createDirectories(tests)
+        // proxy in a separate file + launchers, like the k6 export (playwright.config.ts reads HTTPS_PROXY / NO_PROXY)
+        Files.createDirectories(out.resolve("config"))
+        files.add(write(out.resolve(com.neotys.k6.config.ProxyConfig.FILE), com.neotys.k6.config.ProxyConfig.envFile(proxy)))
+        files.add(write(out.resolve("run.sh"), com.neotys.k6.output.Launchers.sh(com.neotys.k6.output.Launchers.Tool.PLAYWRIGHT)))
+        runCatching { out.resolve("run.sh").toFile().setExecutable(true) }
+        files.add(write(out.resolve("run.ps1"), com.neotys.k6.output.Launchers.ps1(com.neotys.k6.output.Launchers.Tool.PLAYWRIGHT)))
         val data = mutableSetOf<String>()
         for (name in userPaths) {
             val up = project.userPaths.find { it.name == name } ?: continue
@@ -172,6 +181,10 @@ class PlaywrightRunner {
         if (env["PLAYWRIGHT_BROWSERS_PATH"].isNullOrBlank()) installedBrowsers(rt)?.let {
             env["PLAYWRIGHT_BROWSERS_PATH"] = it.toString()
             say("Navigateurs Playwright : $it")
+        }
+        options.proxy?.let { p ->
+            env.putAll(p.environment())
+            say("Proxy : " + p.describe())
         }
         env.putAll(options.env)
         env["NL_NET_FILE"] = net.toString()

@@ -105,8 +105,9 @@ En bref (PowerShell administrateur pour les deux premières étapes) :
 4. k6 : `winget install k6 --source winget`, puis relancer NeoLoad.
 
 Le plugin et les programmes qu'il lance ne voient que les variables d'environnement **Windows persistantes** (pas
-celles d'une console) : proxy (`HTTPS_PROXY`), `K6_BINARY`, `CLAUDE_CODE_PATH`… Le plugin a été développé et vérifié
-sur macOS ; ce qui reste à vérifier sous Windows est listé à la fin du guide.
+celles d'une console) : `K6_BINARY`, `CLAUDE_CODE_PATH`… Le proxy, lui, se règle dans **Check User Path K6 → Options…**
+(proxy NeoLoad ou proxy k6) : il est appliqué à chaque rejeu et exporté dans `config/proxy.env`. Le plugin a été
+développé et vérifié sur macOS ; ce qui reste à vérifier sous Windows est listé à la fin du guide.
 
 ## Onglets K6 dans NeoLoad
 
@@ -117,7 +118,7 @@ Le menu **Actions K6 ▾** de la barre des onglets K6 regroupe les actions suiva
 
 - **Créer le script k6 avec Claude (corrélation)** (clic droit sur un parcours, ou menu **Actions K6 ▾**) : Claude Code part du script sans corrélation (ou des extracteurs NeoLoad), lit les requêtes et réponses enregistrées (secrets masqués), pose les extracteurs, rejoue le script avec k6 jusqu'à ce qu'il soit conforme et rend un rapport ; le plugin rejoue lui-même le script final pour le confirmer. Nécessite Claude Code installé et connecté.
 - **Vérifier la conversion** liste chaque variable du parcours (variables du projet, extracteurs, `setValue` JS, résultats SQL, références non définies) : variable NeoLoad, variable k6, état ✔ vert ou ✖ rouge. L'infobulle donne l'expression NeoLoad, le code k6 généré ou le problème ; double-clic pour surligner le code.
-- **Check User Path K6** joue le script k6 du parcours avec 1 VU, comme le « Check User Path » de NeoLoad : arbre du parcours avec ✔/✖ par requête, tableau des requêtes jouées, et pour chacune la requête envoyée, la réponse (corps, rendu HTML, réponse enregistrée par NeoLoad), les variables extraites, son code k6 et le journal. **Options…** : nombre d'itérations, think times, ressources statiques ignorées (`.css`, images, icônes…), binaire k6 et variables `--env`.
+- **Check User Path K6** joue le script k6 du parcours avec 1 VU, comme le « Check User Path » de NeoLoad : arbre du parcours avec ✔/✖ par requête, tableau des requêtes jouées, et pour chacune la requête envoyée, la réponse (corps, rendu HTML, réponse enregistrée par NeoLoad), les variables extraites, son code k6 et le journal. **Options…** : nombre d'itérations, think times, ressources statiques ignorées (`.css`, images, icônes…), binaire k6, variables `--env` et **proxy** (un proxy des Préférences de NeoLoad, ou un proxy défini dans le plugin par **Gérer…** : hôte, port, utilisateur, exclusions, bouton Tester). Le proxy choisi sert à tous les rejeux (Check User Path K6, Compare, Lancer, corrélation Claude, Playwright) et part dans `config/proxy.env` des exports.
 - **Compare validation NL vs K6** joue le parcours N tours avec le Check User Path de NeoLoad (piloté par le plugin) puis avec k6, sans think times, et compare les temps de réponse requête par requête et par transaction (médiane des tours, appariement par uid) : écarts au-delà de ±30 % et 100 ms, statuts différents, graphique, CSV. Option « k6 : inclure connexion/TLS », car NeoLoad compte l'établissement de la connexion et `http_req_duration` de k6 non. Chaque tour joue réellement le parcours deux fois.
 - L'arbre de gauche reprend Init / Actions / End, transactions, pages, requêtes, délais, boucles, conditions, scripts JS, actions Kafka et SQL, avec les numéros de lignes k6 ; cliquer dans le code sélectionne l'élément correspondant.
 - La zone « Avertissements de conversion » ne montre que ce qui concerne le parcours affiché.
@@ -200,14 +201,25 @@ k6-export/
 ├── scenarios/<scenario>.js    # options k6 + exec par population (importe les scripts)
 ├── lib/helpers.js
 ├── data/                      # CSV des variables fichier
+├── config/proxy.env           # proxy des scripts (PROXY_URL, PROXY_USER, NO_PROXY, TLS) — jamais le mot de passe
+├── run.sh / run.ps1           # lanceurs : chargent config/proxy.env puis k6 run
 ├── README.md                  # comment lancer, variables d'environnement
 └── conversion-report.json     # statistiques, avertissements, erreurs
 ```
 
 ```bash
-k6 run k6-export/scripts/parcours-commande-pizza.js
-k6 run k6-export/scenarios/all-scenarios.js
+cd k6-export
+./run.sh scripts/parcours-commande-pizza.js          # macOS / Linux / Git Bash ; .\run.ps1 sous Windows
+./run.sh --env-file config/recette.env scenarios/all-scenarios.js
+k6 run scripts/parcours-commande-pizza.js            # sans proxy : k6 directement
 ```
+
+**Proxy** : k6 ne connaît que `HTTP_PROXY` / `HTTPS_PROXY` / `NO_PROXY` dans son environnement (pas de PAC, pas de proxy
+système, authentification Basic). La configuration est donc un fichier à part, `config/proxy.env`, que `run.sh` /
+`run.ps1` appliquent avant `k6 run` ; `--proxy http://hote:port [--proxy-user u] [--no-proxy liste] [--insecure-tls]` le
+remplit depuis la CLI, le dialogue d'export depuis la GUI. Le mot de passe n'est jamais écrit : `PROXY_PASSWORD` dans
+l'environnement, sinon le lanceur le demande. Un fichier par environnement (`config/recette.env`) se choisit par
+`--env-file`.
 
 Le rapport console commence par la section « Errors: variables not extracted / not resolved » si des références ne peuvent pas être converties.
 

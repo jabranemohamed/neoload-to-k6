@@ -420,7 +420,8 @@ class K6CheckUserPathDialog extends JDialog {
                 r = new K6Validator().validate(dir, name, k6, o.envMap(), o.timeoutSeconds, work, !o.playThinkTimes,
                         o.iterations, o.ignoredExtensions(), o.bodyLimitChars(),
                         phase -> { SwingUtilities.invokeLater(() -> phaseLabel.setText(phaseText(phase))); return kotlin.Unit.INSTANCE; },
-                        line -> { SwingUtilities.invokeLater(() -> logArea.append(line + "\n")); return kotlin.Unit.INSTANCE; });
+                        line -> { SwingUtilities.invokeLater(() -> logArea.append(line + "\n")); return kotlin.Unit.INSTANCE; },
+                        o.proxyBlocking(this));
             } catch (Throwable ex) {
                 NeoLoadK6Agent.log("Check User Path K6 failed: " + ex);
                 SwingUtilities.invokeLater(() -> {

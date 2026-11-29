@@ -275,6 +275,14 @@ class ConversionPipeline {
             generatedFiles.add("lib/helpers.js")
         }
 
+        // Proxy configuration (separate file, never the password) and the launchers that apply it before k6 run
+        writer.writeConfig("proxy.env", com.neotys.k6.config.ProxyConfig.envFile(config.proxy))
+        generatedFiles.add(com.neotys.k6.config.ProxyConfig.FILE)
+        writer.writeExecutable("run.sh", com.neotys.k6.output.Launchers.sh())
+        writer.writeFile("run.ps1", com.neotys.k6.output.Launchers.ps1())
+        generatedFiles.add("run.sh")
+        generatedFiles.add("run.ps1")
+
         // Write README
         if (config.generateReadme) {
             val readme = ReadmeGenerator.generate(

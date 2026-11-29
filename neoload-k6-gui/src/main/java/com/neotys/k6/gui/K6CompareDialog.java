@@ -333,7 +333,7 @@ class K6CompareDialog extends JDialog {
         Path work = Paths.get(System.getProperty("java.io.tmpdir"), "neoload-k6-compare", name.replaceAll("[^A-Za-z0-9._-]+", "_"));
         Files.createDirectories(work);
         K6Validator.Result r = new K6Validator().validate(dir, name, k6, o.envMap(), o.timeoutSeconds, work, true, 1,
-                o.ignoredExtensions(), 2048, phase -> kotlin.Unit.INSTANCE, line -> kotlin.Unit.INSTANCE);
+                o.ignoredExtensions(), 2048, phase -> kotlin.Unit.INSTANCE, line -> kotlin.Unit.INSTANCE, o.proxyBlocking(this));
         if (!r.getLoads() || !r.getRan()) throw new IllegalStateException("k6 : " + (r.getError() != null ? r.getError() : "le script n'a pas été joué"));
         long played = r.getTraces().stream().filter(t -> !t.getSkipped()).count();
         log("k6 : " + played + " requêtes jouées en " + r.getDurationMs() / 1000 + " s" + (r.getTimedOut() ? " (délai dépassé)" : ""));

@@ -44,6 +44,8 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
         val applySla: Boolean = true,
         /** Start k6's built-in web dashboard (http://localhost:5665). */
         val webDashboard: Boolean = false,
+        /** Proxy: `config/proxy.env` of the export, applied to k6's environment like the launchers. */
+        val proxy: com.neotys.k6.config.ProxyConfig? = null,
     )
 
     data class Prepared(
@@ -123,6 +125,7 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
             scenarioName = scenarioName,
             generateReadme = false,
             generateReport = false,
+            proxy = options.proxy,
         ))
         if (!options.thinkTimes) {
             Files.list(outDir.resolve("scripts")).use { s -> s.filter { it.toString().endsWith(".js") }.forEach { K6Validator.withoutThinkTimesIn(it) } }
@@ -225,6 +228,13 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
             val pb = ProcessBuilder(cmd).directory(prepared.scenarioFile.parent.toFile()).redirectErrorStream(true)
             pb.environment()["K6_NO_USAGE_REPORT"] = "true"
             if (options.webDashboard) pb.environment()["K6_WEB_DASHBOARD"] = "true"
+            // proxy: config/proxy.env written by the export, applied like run.sh / run.ps1 (password from the options only)
+            val proxyEnv = com.neotys.k6.config.EnvFile.applyTo(pb.environment(),
+                prepared.scenarioFile.parent.parent.resolve(com.neotys.k6.config.ProxyConfig.FILE), options.proxy?.password)
+            val proxyLine = "# Proxy : " + (options.proxy?.describe() ?: "aucun") + (if (proxyEnv.isEmpty()) "" else " → " +
+                com.neotys.k6.config.EnvFile.mask(proxyEnv).filterKeys { it == "HTTPS_PROXY" || it == "NO_PROXY" }.entries.joinToString(" ") { (k, v) -> "$k=$v" })
+            synchronized(output) { fullLog += proxyLine }
+            onLog(proxyLine)
             process = pb.start()
             state = State.RUNNING
             Thread({

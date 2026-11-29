@@ -42,6 +42,20 @@ class OutputWriter(private val outputDir: Path) {
         outputDir.resolve(fileName).writeText(content)
     }
 
+    /** `config/<fileName>`: the proxy / environment files read by the launchers. */
+    fun writeConfig(fileName: String, content: String) {
+        val dir = outputDir.resolve("config")
+        dir.createDirectories()
+        dir.resolve(fileName).writeText(content)
+    }
+
+    /** A launcher (`run.sh`), executable where the file system supports it. */
+    fun writeExecutable(fileName: String, content: String) {
+        val f = outputDir.resolve(fileName)
+        f.writeText(content)
+        runCatching { f.toFile().setExecutable(true) }
+    }
+
     /**
      * Copies a data file from the NeoLoad project to the output data/ directory.
      */

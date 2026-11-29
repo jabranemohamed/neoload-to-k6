@@ -38,4 +38,10 @@ data class ConversionConfig @JvmOverloads constructor(
 
     /** Validation mode: static requests to skip, by URL extension (".css", ".jpg"…). */
     val validationIgnoreExtensions: Set<String> = emptySet(),
+
+    /**
+     * Proxy written to `config/proxy.env` (read by `run.sh` / `run.ps1` before `k6 run`); null = the file
+     * says "no proxy". The password is never written.
+     */
+    val proxy: com.neotys.k6.config.ProxyConfig? = null,
 )

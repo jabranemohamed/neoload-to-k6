@@ -64,7 +64,7 @@ class K6LiveRunDialog extends JDialog {
             K6CheckOptionsDialog.Options check = K6CheckOptionsDialog.Options.load();
             String k6 = check.k6Binary.isEmpty() ? com.neotys.k6.validate.K6Validator.Companion.findK6(null) : check.k6Binary;
             return new K6ScenarioRunner.Options(k6 == null ? "" : k6, check.envMap(), loadPercent, Math.max(0, maxDurationSeconds()),
-                    thinkTimes, applySla, webDashboard);
+                    thinkTimes, applySla, webDashboard, check.proxyBlocking(null));
         }
 
         /** Shows the options dialog; true when OK was pressed (the options are then saved). */

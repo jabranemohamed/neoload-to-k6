@@ -183,13 +183,49 @@ en-têtes `responseHeaders` du projet), **Variables** (NeoLoad / `ctx.x` / valeu
 surlignage dans l'onglet K6 (le parcours y est sélectionné si besoin). Une requête est ✖ si erreur k6, statut ≠
 enregistré (sauf deux statuts < 400) ou variable non trouvée (valeur par défaut / `<NOT FOUND>`).
 
-**Options…** (`K6CheckOptionsDialog`, mémorisées par `Preferences`) : binaire k6, variables `--env`, délai max,
+**Options…** (`K6CheckOptionsDialog`, mémorisées par `Preferences`) : binaire k6, variables `--env`, **proxy** (section
+« Proxy des rejeux et de l'export » ci-dessous), délai max,
 **Jouer N itération(s) des Actions** (Init au 1er tour, End une fois), think times, comparaison aux statuts
 enregistrés, corps conservés (Ko), **ressources statiques ignorées** par extension (`.css`, images
 `.jpg .jpeg .png .gif .webp .svg .bmp`, icônes `.ico` cochés par défaut ; polices, `.js`, autres extensions au choix),
 avec le décompte pour le parcours. Une requête statique qui porte un extracteur est toujours jouée. Vérifié sur SMK :
 CDT01 – Navigation 103 requêtes conformes + 21 ignorées (124) ; CDT04 « Liste vide » montre `/contact-lists/undefined`
 (variable `Contact_List_ID.ID`).
+
+#### Proxy des rejeux et de l'export (`config/proxy.env`, `run.sh`, `run.ps1`)
+
+k6 n'a aucune notion de proxy dans ses `options` ni dans `--config` : il lit seulement `HTTP_PROXY` / `HTTPS_PROXY` /
+`NO_PROXY` dans l'environnement du processus (Go), et ses options peuvent venir de variables `K6_…`
+(`K6_INSECURE_SKIP_TLS_VERIFY`). Pas de script PAC, pas de proxy système, authentification Basic seulement. Le proxy
+vit donc dans un **fichier à part du projet exporté**, `config/proxy.env` (`PROXY_NAME`, `PROXY_URL`, `PROXY_USER`,
+`NO_PROXY`, `K6_INSECURE_SKIP_TLS_VERIFY` ; **jamais le mot de passe**), appliqué par les lanceurs `run.sh` / `run.ps1`
+avant `k6 run` (`./run.sh [--env-file config/recette.env] scripts/x.js …` ; `PROXY_PASSWORD` dans l'environnement,
+sinon demandé en saisie masquée si `PROXY_USER` est renseigné ; `K6_BINARY` pour un autre binaire). Le fichier et les
+lanceurs sont toujours écrits (export GUI, onglet K6, CLI `--proxy http://hote:port [--proxy-user u] [--no-proxy liste]
+[--insecure-tls]`, export Playwright avec `npx playwright test`). Moteur : `config/ProxyConfig.kt` (`envFile()`,
+`environment()`, `noProxy()` : `localhost,127.0.0.1,::1` + exclusions NeoLoad converties, `*.grdf.net` → `.grdf.net`),
+`EnvFile` (lecture du fichier et composition de l'environnement, **la même logique que les lanceurs**),
+`output/Launchers.kt`, `config/NeoLoadProxies.kt` (section `[Proxy]` de
+`~/.neotys/neoload/v<version>/conf/controller_user.properties`, `proxy.total.count` + `proxy.<i>.<clé>`, clés reconnues
+par leur sens : name/host/port/login/password/exclu/type ; PAC ou auto-détection → `unsupported`).
+
+Le plugin joue ses rejeux **par le même mécanisme** : `K6Validator`, `K6ScenarioRunner`, `ClaudeCorrelation` et
+`PlaywrightRunner` reçoivent un `ProxyConfig?` (dernier paramètre, `null` par défaut), écrivent `config/proxy.env`
+dans l'export de travail et appliquent `EnvFile` à l'environnement du processus (`# Proxy : …` dans le journal, mot de
+passe masqué ; Claude Code hérite des variables, donc `sh verify.sh` → k6 aussi). Options du Check User Path K6, section
+**Proxy** : `○ Aucun ○ Proxy NeoLoad [liste de NeoLoad, bouton Relire] ○ Proxy k6 [liste du plugin, Gérer…]`, case
+« Ignorer la vérification TLS », aperçu du `config/proxy.env` ; `Options.proxy(parent)` / `proxyBlocking(parent)`
+résolvent le proxy avec son mot de passe : déchiffré par réflexion sur `com.neotys.proxy.ProxyConfig` de NeoLoad
+(`setPasswordEncrypted` / `setPrefixedEncryptedPassword` puis `getPassword`, `NeoLoadProxyAccess`), sinon demandé une
+fois par session (jamais enregistré). « Proxys k6 » (`K6ProxyDialog`, `ProxyStore`, nœud Preferences
+`com/neotys/k6/gui/proxies`) : nom, hôte, port, utilisateur, mot de passe mémorisé (encodé dans les Preferences) ou
+demandé au lancement, exclusions, TLS, bouton **Tester** (client HTTP Java via le proxy). Le dialogue « Exporter vers
+K6 » a une ligne **Proxy** préremplie avec ce choix. Tests : `ProxyConfigTest` (fichier, environnement, lecture
+NeoLoad, `run.sh` joué avec un faux k6, vrai k6 à travers un mini proxy HTTP local authentifié).
+
+**Format exact des clés `[Proxy]` de NeoLoad : à relever** en créant un proxy dans Préférences → Proxy (le lecteur est
+tolérant aux noms de clés, mais `exclustionList` / `passwordEncrypted` sont ceux du XML `proxy-config`, pas forcément
+ceux du fichier de préférences).
 
 #### Bouton « Vérifier la conversion » (variables NeoLoad → k6)
 
@@ -554,6 +590,8 @@ cuprun | cuprow 15 | cuptab Réponse   # lance la vérification, sélectionne la
 cupclose | rtclose                    # ferme la fenêtre Check User Path K6 / la fenêtre d'exécution terminée
 aicorr CDT01 - Navigation_IA ; aimodel opus ; airun   # ouvre « Corrélation k6 avec Claude », règle le modèle, lance ; aistop arrête
 k6check                               # ouvre « Vérifier la conversion » dans le panneau K6 affiché
+cupproxy none | nl:<nom> | k6:<nom>   # proxy des options du Check User Path K6 (enregistré) ; k6proxies ouvre « Proxys k6 »
+k6proxyadd name=local;host=127.0.0.1;port=3128;login=u;password=p;exclusions=*.x.fr;tls=true   # crée/remplace un proxy k6
 k6menu                                # ouvre le menu « Actions K6 ▾ » (NeoLoad doit être au premier plan, sinon le menu se referme)
 tab-sap                               # onglet K6 SAP (aperçu de l'écran enregistré sous l'arbre)
 tab-playwright ; pwmode api|browser   # onglet Playwright, mode du script
@@ -606,6 +644,9 @@ java -jar neoload-k6-cli/build/libs/neoload-k6-cli-1.0.0-all.jar \
   --base-url URL      Forcer une base URL
   --no-helpers        Ne pas générer le module helpers.js
   --no-readme         Ne pas générer le README
+  --proxy URL         Proxy écrit dans config/proxy.env (http://hote:port), lu par run.sh / run.ps1
+  --proxy-user U      Utilisateur du proxy (mot de passe jamais écrit : PROXY_PASSWORD au lancement)
+  --no-proxy LISTE    Hôtes joints sans proxy (*.grdf.net,10.0.0.0/8) ; --insecure-tls : K6_INSECURE_SKIP_TLS_VERIFY=true
 ```
 
 ### Formats NeoLoad supportés
@@ -698,6 +739,8 @@ k6-export/
 ├── lib/
 │   └── helpers.js                          # Fonctions utilitaires
 ├── data/                                   # Fichiers CSV référencés
+├── config/proxy.env                        # Proxy (PROXY_URL, PROXY_USER, NO_PROXY, TLS), jamais le mot de passe
+├── run.sh / run.ps1                        # Lanceurs : chargent config/proxy.env puis k6 run
 ├── README.md                               # Instructions d'exécution
 └── conversion-report.json                  # Rapport de conversion
 ```
@@ -844,7 +887,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 80 tests couvrent : conditions (littéral / nom de variable nu), parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
+# 86 tests couvrent : proxy (config/proxy.env, lanceurs, lecture des proxys NeoLoad, vrai k6 via un mini proxy authentifié), conditions (littéral / nom de variable nu), parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
 # Gherkin (feature française : Contexte, Plan du scénario, formulaires, redirections, télémétrie, Exemples, source map),
 # connexion SSO SAML (formulaire postType 1 rejoué depuis ses paramètres, entités HTML numériques, en-tête Cookie variabilisé, redirection par refererUid ; vrai k6 + serveur local),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
@@ -946,8 +989,9 @@ reconstruire les JAR et les recopier dans `dist/` avant de committer.
   (sans `-Encoding utf8`, PowerShell 5.1 écrit en ANSI et les commandes accentuées sont abîmées ; `>` écrit en UTF-16,
   aussi décodé).
 - **Variables d'environnement** : NeoLoad (et donc k6, npm, Claude Code qu'il lance) ne voit que les variables Windows
-  persistantes présentes à son lancement ; les `--env` des options ne vont que dans `__ENV` du script (pas de proxy k6
-  par ce champ, valeurs sans espace).
+  persistantes présentes à son lancement ; les `--env` des options ne vont que dans `__ENV` du script (valeurs sans
+  espace). Le **proxy** se règle dans les options (section Proxy : proxy NeoLoad ou proxy k6) et part dans
+  `config/proxy.env` : plus besoin de `HTTPS_PROXY` en variable Windows pour k6 et Playwright.
 - **SAP GUI** : `dist/k6-sapgui-x86.exe` (32 bits, compilé sans xk6 qui refuse `windows/386`, voir
   `xk6-sapgui/README.md`) pour un SAP GUI 32 bits, `dist/k6-sapgui.exe` pour un SAP GUI 64 bits : `SapROTWr` est un
   composant COM chargé dans le processus. Les deux noms sont cherchés par `findSapK6` et en dernier recours par
@@ -1044,6 +1088,11 @@ ses nœuds requête rendent `[name=…;path=…;uid=…]` par `convertValueToTex
 - **Appelants Java** de classes Kotlin : `ConversionConfig` a `@JvmOverloads` ; ajouter les nouveaux paramètres **à la
   fin** avec une valeur par défaut. Les fonctions Kotlin à paramètres par défaut appelées depuis Java (`K6Validator.validate`)
   reçoivent tous leurs arguments.
+- **Proxy** : le mot de passe du proxy n'est jamais écrit (ni `config/proxy.env`, ni script, ni ligne de commande, ni
+  journal : `EnvFile.mask`) ; il ne passe que par l'environnement du processus (`PROXY_PASSWORD` composé dans
+  `HTTPS_PROXY`). Le plugin et les lanceurs `run.sh` / `run.ps1` doivent produire le même environnement à partir du même
+  fichier (`EnvFile.proxyEnvironment`, test `run.sh` avec un faux k6). `NO_PROXY` contient toujours `localhost,127.0.0.1`
+  (API REST de k6 pour « Lancer », serveurs locaux des tests).
 - Nombres générés avec `Locale.ROOT` (la locale FR donne `0,50`) ; `__ITER` n'existe pas dans `teardown()` ; `res.body`
   peut être `null` sur une requête en échec ; les éléments `enabled="false"` sont ignorés.
 - Swing : un `JDialog` jamais affiché n'est pas `isDisplayable()` — tester `isVisible()` pour savoir s'il faut le remplir.

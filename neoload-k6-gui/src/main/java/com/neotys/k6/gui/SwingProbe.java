@@ -266,7 +266,8 @@ final class SwingProbe {
     static String click(String text) {
         for (AbstractButton b : findButtons(text)) {
             if (!b.isEnabled()) continue;
-            b.doClick();
+            // later on the event thread: a button that opens a modal dialog would otherwise block the debug timer's action
+            javax.swing.SwingUtilities.invokeLater(b::doClick);
             return describe(b);
         }
         return null;

@@ -601,6 +601,34 @@ final class K6DesignTabInjector {
                 } else if (c.equals("k6menu")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.showActionsMenu();
+                } else if (c.startsWith("cupproxy ")) {
+                    // cupproxy none | nl:<nom> | k6:<nom> : proxy of the Check User Path K6 options (saved)
+                    K6CheckOptionsDialog.Options o = K6CheckOptionsDialog.Options.load();
+                    String v = c.substring("cupproxy ".length()).trim();
+                    if (v.startsWith("nl:")) { o.proxyMode = "neoload"; o.proxyName = v.substring(3).trim(); }
+                    else if (v.startsWith("k6:")) { o.proxyMode = "custom"; o.proxyName = v.substring(3).trim(); }
+                    else { o.proxyMode = "none"; o.proxyName = ""; }
+                    o.save();
+                    NeoLoadK6Agent.log("K6 tab: proxy option → " + o.proxyLabel() + " (NeoLoad proxies: " + NeoLoadProxyAccess.list().size()
+                            + ", k6 proxies: " + ProxyStore.names() + ")");
+                } else if (c.startsWith("k6proxyadd ")) {
+                    // k6proxyadd name=local;host=127.0.0.1;port=3128;login=u;password=p;exclusions=*.x.fr,10.0.0.0/8;tls=true
+                    java.util.Map<String, String> kv = new java.util.LinkedHashMap<>();
+                    for (String part : c.substring("k6proxyadd ".length()).split(";")) {
+                        int eq = part.indexOf('=');
+                        if (eq > 0) kv.put(part.substring(0, eq).trim(), part.substring(eq + 1).trim());
+                    }
+                    java.util.List<com.neotys.k6.config.ProxyConfig> list = new java.util.ArrayList<>(ProxyStore.load());
+                    String pname = kv.getOrDefault("name", kv.getOrDefault("host", "proxy"));
+                    list.removeIf(p -> p.getName().equals(pname));
+                    list.add(new com.neotys.k6.config.ProxyConfig(pname, kv.getOrDefault("host", "127.0.0.1"),
+                            Integer.parseInt(kv.getOrDefault("port", "8080")), kv.get("login"), kv.get("password"),
+                            ProxyStore.splitExclusions(kv.getOrDefault("exclusions", "")), "true".equals(kv.get("tls")),
+                            com.neotys.k6.config.ProxyConfig.Source.CUSTOM, null, null));
+                    ProxyStore.save(list);
+                    NeoLoadK6Agent.log("K6 tab: k6 proxy saved: " + pname + " (" + ProxyStore.names() + ")");
+                } else if (c.equals("k6proxies")) {
+                    SwingUtilities.invokeLater(() -> new K6ProxyDialog(javax.swing.FocusManager.getCurrentManager().getActiveWindow()).showDialog());
                 } else if (c.equals("k6check")) {
                     K6LivePanel showing = showingPanel();
                     if (showing != null) showing.openCheck();

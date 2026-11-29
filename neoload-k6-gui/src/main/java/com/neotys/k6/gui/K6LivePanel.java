@@ -1263,7 +1263,8 @@ class K6LivePanel extends JPanel {
         new Thread(() -> {
             try {
                 com.neotys.k6.playwright.PlaywrightRunner.Export e = new com.neotys.k6.playwright.PlaywrightRunner()
-                        .export(lp.getProjectDir(), lp.getProject(), names, out, java.util.EnumSet.allOf(com.neotys.k6.playwright.PlaywrightMode.class));
+                        .export(lp.getProjectDir(), lp.getProject(), names, out, java.util.EnumSet.allOf(com.neotys.k6.playwright.PlaywrightMode.class),
+                                K6CheckOptionsDialog.Options.load().baseProxy());
                 SwingUtilities.invokeLater(() -> setStatus("Projet Playwright exporté : " + e.getFiles().size() + " fichiers dans " + out
                         + (e.getWarnings().isEmpty() ? "" : " (" + e.getWarnings().size() + " remarque(s))") + " — npm install puis npx playwright test", false));
             } catch (Throwable ex) {

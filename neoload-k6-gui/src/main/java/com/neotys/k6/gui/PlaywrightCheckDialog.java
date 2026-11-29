@@ -206,7 +206,8 @@ class PlaywrightCheckDialog extends JDialog {
                 Math.max(60, PREFS.getInt("pw.timeout2", (int) PlaywrightRunner.DEFAULT_TIMEOUT_SECONDS)), PlaywrightRunner.defaultRuntimeDir(),
                 PREFS.get("pw.npm", "").trim().isEmpty() ? null : PREFS.get("pw.npm", "").trim(),
                 K6CheckOptionsDialog.Options.load().ignoredExtensions(),
-                Math.max(1, PREFS.getInt("pw.wait", (int) PlaywrightRunner.DEFAULT_WAIT_SECONDS)));
+                Math.max(1, PREFS.getInt("pw.wait", (int) PlaywrightRunner.DEFAULT_WAIT_SECONDS)),
+                K6CheckOptionsDialog.Options.load().proxyBlocking(this));
         new Thread(() -> {
             PlaywrightRunner.Result r = null;
             String error = null;
