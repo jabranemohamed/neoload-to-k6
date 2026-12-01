@@ -268,6 +268,7 @@ class PlaywrightGenerator {
                 val key = str(v.name)
                 when (v) {
                     is ConstantVariable -> h.line("  $key: () => process.env.${envName(v.name)} ?? ${str(v.value)},")
+                    is PasswordVariable -> h.line("  $key: () => process.env.${envName(v.name)} ?? '', // encrypted in NeoLoad: give it at run time")
                     is CounterVariable -> h.line("  $key: nlCounter(${v.start}, ${v.end}, ${v.increment}),")
                     is RandomNumberVariable -> h.line("  $key: () => Math.floor(Math.random() * (${v.max} - ${v.min} + 1)) + ${v.min},")
                     is JavaScriptVariable -> {

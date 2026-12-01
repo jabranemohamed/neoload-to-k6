@@ -73,6 +73,13 @@ data class GeneratorContext(
      * after them: their response is kept in `__nlRef[uid]` (the other redirects use `__nlLast`).
      */
     val redirectSources: Set<String> = emptySet(),
+    /**
+     * Rank of the next step in `UserPath.allSteps()` order (pre-order of Init, Actions, End): the node id `n` of the
+     * Check User Path K6 events. Counted in every mode, so it equals the pre-order rank of the source-map step nodes.
+     */
+    var nodeIndex: Int = 0,
+    /** Node id of the step being generated (-1 outside any step), read by the generators of nested elements. */
+    var currentNode: Int = -1,
 )
 
 /**

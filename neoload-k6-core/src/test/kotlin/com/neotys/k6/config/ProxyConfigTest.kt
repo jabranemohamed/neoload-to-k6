@@ -152,6 +152,51 @@ class ProxyConfigTest {
     }
 
     @Test
+    fun `without a proxy in the options, the exclusions of the proxy set in Windows are kept`() {
+        // Windows: HTTPS_PROXY = Zscaler, NO_PROXY = internal domains. k6 keeps that proxy: replacing NO_PROXY by
+        // "localhost" only sent h2-portaildistributeur.grdf.net to Zscaler ("Bad Gateway", Vega 29/11/2026)
+        val inherited = mapOf("HTTPS_PROXY" to "http://10.146.229.176:80", "NO_PROXY" to "localhost,.grdf.net,.infra-grdf.com")
+        val env = EnvFile.proxyEnvironment(EnvFile.parse(ProxyConfig.envFile(null)), null, inherited)
+        assertThat(env["NO_PROXY"]).isEqualTo("localhost,127.0.0.1,::1,.grdf.net,.infra-grdf.com")
+        assertThat(env["no_proxy"]).isEqualTo(env["NO_PROXY"])
+        assertThat(env).doesNotContainKey("HTTPS_PROXY")
+        assertThat(EnvFile.proxyEnvironment(EnvFile.parse(ProxyConfig.envFile(null)), null, mapOf("no_proxy" to ".grdf.net"))["NO_PROXY"])
+            .isEqualTo("localhost,127.0.0.1,::1,.grdf.net")
+        // a proxy chosen in the options keeps its own exclusions only
+        val chosen = EnvFile.parse("PROXY_URL=http://p:8080\nNO_PROXY=localhost\n")
+        assertThat(EnvFile.proxyEnvironment(chosen, null, inherited)["NO_PROXY"]).isEqualTo("localhost")
+    }
+
+    @Test
+    fun `run ps1 passes every argument to k6 and keeps the exclusions of the Windows proxy`() {
+        assumeTrue(System.getProperty("os.name").lowercase().contains("win"), "run.ps1 needs Windows PowerShell")
+        val out = tempDir.resolve("ps1")
+        Files.createDirectories(out.resolve("config"))
+        out.resolve("run.ps1").writeText(Launchers.ps1())
+        out.resolve("config/proxy.env").writeText(ProxyConfig.envFile(null))
+        out.resolve("config/autre.env").writeText(ProxyConfig.envFile(null))
+        val record = tempDir.resolve("k6-call.txt")
+        val fake = tempDir.resolve("fake-k6.cmd")
+        // redirections first: "echo ARGS=… 1>> file" would read the last argument "1" as the stream number
+        fake.writeText("@echo off\r\n> \"$record\" echo NO_PROXY=%NO_PROXY%\r\n>> \"$record\" echo ARGS=%*\r\n")
+        fun run(vararg args: String): String {
+            val pb = ProcessBuilder(listOf("powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "run.ps1") + args)
+                .directory(out.toFile()).redirectErrorStream(true)
+            pb.environment()["K6_BINARY"] = fake.toString()
+            pb.environment()["NO_PROXY"] = "localhost,.grdf.net"
+            val p = pb.start()
+            val output = p.inputStream.bufferedReader().readText()
+            assertThat(p.waitFor(60, TimeUnit.SECONDS)).isTrue()
+            assertThat(p.exitValue()).withFailMessage(output).isEqualTo(0)
+            return Files.readString(record)
+        }
+        // the script path, --env and -e reach k6 (they were taken for -EnvFile); NO_PROXY of Windows is kept
+        assertThat(run("scripts/x.js", "--env", "MYPASSWORD=x", "-e", "A=1", "--vus", "1"))
+            .contains("NO_PROXY=localhost,127.0.0.1,::1,.grdf.net", "ARGS=run scripts/x.js --env MYPASSWORD=x -e A=1 --vus 1")
+        assertThat(run("-EnvFile", "config/autre.env", "scripts/y.js", "--iterations", "3")).contains("ARGS=run scripts/y.js --iterations 3")
+    }
+
+    @Test
     fun `k6 goes through the proxy of the options with its credentials`() {
         val k6 = K6Validator.findK6()
         assumeTrue(k6 != null, "k6 is not installed")
@@ -215,7 +260,7 @@ class ProxyConfigTest {
     @Test
     fun `the launchers exist for Playwright too`() {
         assertThat(Launchers.sh(Launchers.Tool.PLAYWRIGHT)).contains("exec npx playwright test \"\$@\"")
-        assertThat(Launchers.ps1(Launchers.Tool.PLAYWRIGHT)).contains("& npx playwright test @Args")
+        assertThat(Launchers.ps1(Launchers.Tool.PLAYWRIGHT)).contains("& npx playwright test @ToolArgs")
         assertThat(Launchers.sh()).startsWith("#!/bin/sh").contains("exec \"\${K6_BINARY:-k6}\" run \"\$@\"")
     }
 }

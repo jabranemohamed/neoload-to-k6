@@ -94,7 +94,7 @@ class K6Generator {
             imports.needHttp()
             generateCookieHelper(body)
         }
-        if (context.validationTags) generateTraceHelper(body)
+        if (context.validationTags) generateTraceHelper(body, userPath)
 
         // Generate SQL connections (xk6-sql) if the path runs SQL statements
         val sqlSteps = SqlGenerator.collectSqlSteps(userPath)
@@ -110,6 +110,12 @@ class K6Generator {
             // Filter scenario to only the population(s) linked to this User Path
             val filteredScenario = filterScenarioForUserPath(matchingScenario, userPath, project.populations)
             ScenarioGenerator.generate(filteredScenario, project.slaProfiles, body)
+        } else if (hasHttpRequest(userPath) || usesWebSocket) {
+            // k6 empties the cookie jar after every iteration by default, NeoLoad keeps the session of the virtual
+            // user (Init login included); "Reset user session" paths clear the jar themselves (see below)
+            body.emptyLine()
+            body.comment("Cookies kept from one iteration to the next, like NeoLoad (k6 empties the cookie jar after each iteration by default)")
+            body.line("export const options = { noCookiesReset: true };")
         }
 
         // NeoLoad Init: played by each virtual user before its first iteration, with the same
@@ -122,7 +128,15 @@ class K6Generator {
             body.line("let __nlInit = null;")
             body.openBlock("function nlInit()")
             body.line("let ctx = {};")
+            if (context.validationTags) {
+                // closed in a finally like the End: a `return` (GoToNext) or an exception in the Init still closes it
+                body.line("nlB(${ValidationTrace.NODE_INIT}); ${ValidationTrace.MARK}")
+                body.line("try { ${ValidationTrace.MARK}")
+            }
             generateSteps(userPath.init!!.steps, body, context)
+            if (context.validationTags) {
+                body.line("} catch (__nlErr) { nlX(__nlErr, ${ValidationTrace.NODE_INIT}); throw __nlErr; } finally { nlE(${ValidationTrace.NODE_INIT}); } ${ValidationTrace.MARK}")
+            }
             body.line("return ctx;")
             body.closeBlock()
             endMarker(body, context)
@@ -132,6 +146,12 @@ class K6Generator {
         body.emptyLine()
         beginMarker(body, context, "actions", "Actions")
         body.openBlock("export default function ()")
+        // Check User Path K6: the iteration is wrapped to report the exception that stops it (rethrown: k6 unchanged)
+        val mark = ValidationTrace.MARK
+        if (context.validationTags) {
+            body.line("try { $mark")
+            body.line("nlIter(); $mark")
+        }
 
         // Cookie jar management based on session policy (a new browser for every iteration)
         if (userPath.userSession == UserSession.RESET_ON && (context.trackLastResponse || usesWebSocket || hasHttpRequest(userPath))) {
@@ -146,8 +166,40 @@ class K6Generator {
             body.line("let ctx = {};")
         }
 
+        // End of the iteration: NeoLoad End played by the virtual user after its last iteration (same session and
+        // variables) when k6 knows that iteration, then the pacing of the Actions container
+        val endSteps = userPath.end?.steps ?: emptyList()
+        val pacing = userPath.actions.pacing
+        val wrapIteration = endSteps.isNotEmpty() || pacing != null
+        if (pacing != null) body.line("const __nlIterationStart = Date.now();")
+        if (context.validationTags) body.line("nlB(${ValidationTrace.NODE_ACTIONS}); $mark")
+        if (wrapIteration) body.openBlock("try")
+
         generateSteps(userPath.actions.steps, body, context)
         if (usesWebSocket) body.line("nlWsCloseAll(); // WebSocket channels: queued messages sent, then closed (end of the iteration)")
+
+        if (wrapIteration) {
+            // the exception is reported before the finally block closes the Actions
+            if (context.validationTags) body.line("} catch (__nlErr) { nlX(__nlErr, ${ValidationTrace.NODE_ACTIONS}); throw __nlErr; $mark")
+            body.nextBlock("finally")
+            if (context.validationTags) body.line("nlE(${ValidationTrace.NODE_ACTIONS}); $mark")
+            val paced = pacing?.let {
+                imports.needSleep()
+                val bounds = if (it.isRandom) "${jsNumber(it.minSeconds)}, ${jsNumber(it.maxSeconds)}" else jsNumber(it.minSeconds)
+                "nlPacing(__nlIterationStart, $bounds); // NeoLoad pacing of the Actions" +
+                    (if (it.isRandom) " (random)" else "") + ": the iteration lasts at least that long"
+            }
+            if (endSteps.isNotEmpty()) {
+                imports.needExecution()
+                body.line("if (nlIsLastIteration()) nlEnd(ctx); // NeoLoad End: once per virtual user, after its last iteration")
+                if (paced != null) body.line("else $paced")
+            } else if (paced != null) {
+                body.line(paced)
+            }
+            body.closeBlock()
+        } else if (context.validationTags) {
+            body.line("nlE(${ValidationTrace.NODE_ACTIONS}); $mark")
+        }
 
         // User Path level assertions
         if (userPath.assertions.isNotEmpty()) {
@@ -160,20 +212,43 @@ class K6Generator {
             }
         }
 
+        if (context.validationTags) body.line("} catch (__nlErr) { nlAbort(__nlErr); throw __nlErr; } finally { nlIterEnd(); } $mark")
         body.closeBlock()
         endMarker(body, context)
 
-        // Generate teardown() from User Path end (+ Kafka producer / SQL connection cleanup)
-        val endSteps = userPath.end?.steps ?: emptyList()
+        // NeoLoad End: a function played by each virtual user after its last iteration (see nlIsLastIteration),
+        // or once by teardown() when k6 cannot know that iteration (duration-based tests)
+        if (endSteps.isNotEmpty()) {
+            body.emptyLine()
+            beginMarker(body, context, "end", "End")
+            body.comment("NeoLoad End: played by the virtual user after its last iteration, with its session and variables")
+            body.line("let __nlInEnd = false;")
+            body.openBlock("function nlEnd(ctx)")
+            body.line("__nlInEnd = true;")
+            body.openBlock("try")
+            if (context.validationTags) body.line("nlB(${ValidationTrace.NODE_END}); $mark")
+            generateSteps(endSteps, body, context)
+            if (usesWebSocket) body.line("nlWsCloseAll();")
+            if (context.validationTags) body.line("} catch (__nlErr) { nlX(__nlErr, ${ValidationTrace.NODE_END}); throw __nlErr; $mark")
+            body.nextBlock("finally")
+            // closed while __nlInEnd is still true: iteration -1, like the requests of the End
+            if (context.validationTags) body.line("nlE(${ValidationTrace.NODE_END}); $mark")
+            body.line("__nlInEnd = false;")
+            body.closeBlock()
+            body.closeBlock()
+            endMarker(body, context)
+            generateEndHelpers(body)
+        }
+        if (pacing != null) generatePacingHelper(body)
+
+        // teardown(): End when the virtual users could not play it (+ Kafka producer / SQL connection cleanup)
         val needsTeardown = endSteps.isNotEmpty() || kafkaSteps.isNotEmpty() || context.sqlConnectionMap.isNotEmpty()
         if (needsTeardown) {
             body.emptyLine()
-            beginMarker(body, context, "end", "End")
             body.openBlock("export function teardown(data)")
             if (endSteps.isNotEmpty()) {
-                body.line("let ctx = {};")
-                generateSteps(endSteps, body, context)
-                if (usesWebSocket) body.line("nlWsCloseAll();")
+                body.comment("Duration-based test: k6 has no end hook per virtual user, the End is played once here (without their session)")
+                body.line("if (!nlEndPerVu()) nlEnd({});")
             }
             if (kafkaSteps.isNotEmpty()) {
                 if (endSteps.isNotEmpty()) body.emptyLine()
@@ -184,7 +259,6 @@ class K6Generator {
                 SqlGenerator.generateTeardownCloses(body, context)
             }
             body.closeBlock()
-            endMarker(body, context)
         }
 
         // Assemble final script: imports + body
@@ -194,7 +268,10 @@ class K6Generator {
         finalScript.emptyLine()
 
         // Post-generation optimization: extract repeated string literals into constants
-        val rawContent = finalScript.build()
+        // (validation: the number of steps is known only now, see ValidationTrace.helpers)
+        val rawContent = finalScript.build().let {
+            if (context.validationTags) it.replace(ValidationTrace.NODES_PLACEHOLDER, context.nodeIndex.toString()) else it
+        }
         val optimizedContent = ScriptOptimizer.optimize(rawContent)
 
         // Source map: turn the marker comments into a node tree and strip them from the script
@@ -402,29 +479,46 @@ class K6Generator {
      * Validation trace: one console line per request, `@@NLTRACE@@{json}`, read back by K6Validator
      * (request sent, response, extracted variables). Bodies are cut at __ENV.NL_BODY_LIMIT characters.
      */
-    private fun generateTraceHelper(body: K6ScriptBuilder) {
+    /**
+     * k6 has no end hook per virtual user: the last iteration of a VU is only known when the scenario plays a
+     * fixed number of iterations per VU (`per-vu-iterations`, or `shared-iterations` with one VU such as
+     * `k6 run --iterations N` and the Check User Path K6). Otherwise the End falls back to teardown().
+     */
+    private fun generateEndHelpers(body: K6ScriptBuilder) {
         body.emptyLine()
-        body.comment("@nltrace:begin")
-        body.comment("Check User Path K6: trace of every request (validation only, never in exported scripts)")
-        body.line("const NL_BODY_LIMIT = parseInt(__ENV.NL_BODY_LIMIT || '262144', 10);")
-        body.openBlock("function nlTrace(id, res, ctx, vars, skipped, rec)")
-        body.line("const cut = (s) => { s = s == null ? '' : String(s); return s.length > NL_BODY_LIMIT ? s.slice(0, NL_BODY_LIMIT) : s; };")
-        body.line("const t = { id: id, it: typeof __ITER === 'number' ? __ITER : -1, at: Date.now() };")
-        body.line("if (skipped) t.skipped = true;")
-        body.line("if (rec) t.rec = rec;")
-        body.openBlock("if (res)")
-        body.line("const rq = res.request || {};")
-        body.line("const size = res.body == null ? 0 : (typeof res.body === 'string' ? res.body.length : res.body.byteLength || 0);")
-        body.line("t.req = { method: rq.method, url: rq.url, headers: rq.headers, body: cut(rq.body) };")
-        body.line("t.res = { status: res.status, proto: res.proto, url: res.url, headers: res.headers, body: typeof res.body === 'string' ? cut(res.body) : '', size: size,")
-        body.line("  duration: res.timings ? res.timings.duration : 0, error: res.error || '', errorCode: res.error_code || 0,")
-        body.line("  tm: res.timings ? [res.timings.blocked, res.timings.connecting, res.timings.tls_handshaking, res.timings.sending, res.timings.waiting, res.timings.receiving] : [] };")
+        body.comment("Iterations played by each virtual user of a k6 scenario, 0 when k6 cannot know them (duration-based test)")
+        body.openBlock("function nlScenarioIterations(s)")
+        body.line("if (!s || !s.iterations) return 0;")
+        body.line("if (s.executor === 'per-vu-iterations') return s.iterations;")
+        body.line("if (s.executor === 'shared-iterations' && (s.vus || 1) === 1) return s.iterations;")
+        body.line("return 0;")
         body.closeBlock()
-        body.line("t.vars = (vars || []).map((v) => [v[0], v[1], ctx && ctx[v[1]] !== undefined ? String(ctx[v[1]]) : null, v[2]]);")
-        body.line("console.log('@@NLTRACE@@' + JSON.stringify(t));")
+        body.openBlock("function nlIsLastIteration()")
+        body.line("try { const n = nlScenarioIterations(exec.test.options.scenarios[exec.scenario.name]); return n > 0 && exec.vu.iterationInScenario + 1 >= n; } catch (e) { return false; }")
         body.closeBlock()
-        body.comment("@nltrace:end")
+        body.openBlock("function nlEndPerVu()")
+        body.line("try { const all = Object.values(exec.test.options.scenarios || {}); return all.length > 0 && all.every((s) => nlScenarioIterations(s) > 0); } catch (e) { return false; }")
+        body.closeBlock()
     }
+
+    /** NeoLoad pacing: the iteration lasts at least `min` seconds (a random duration up to `max` for a random pacing). */
+    private fun generatePacingHelper(body: K6ScriptBuilder) {
+        body.emptyLine()
+        body.comment("NeoLoad pacing: waits until the iteration has lasted min seconds (random between min and max)")
+        body.openBlock("function nlPacing(start, min, max)")
+        body.line("const target = max === undefined ? min : min + Math.random() * (max - min);")
+        body.line("const rest = target - (Date.now() - start) / 1000;")
+        body.line("if (rest > 0) sleep(rest);")
+        body.closeBlock()
+    }
+
+    private fun jsNumber(d: Double): String = if (d % 1.0 == 0.0) d.toLong().toString() else d.toString()
+
+    /**
+     * Validation trace: one console line per event, `@@NLTRACE@@{json}`, read live by K6Validator (elements begun
+     * and ended, request sent, response, assertions, extracted variables, exceptions). See [ValidationTrace].
+     */
+    private fun generateTraceHelper(body: K6ScriptBuilder, userPath: UserPath) = ValidationTrace.helpers(body, userPath.name)
 
     private fun generateServerConstants(
         userPath: UserPath,
@@ -558,10 +652,17 @@ class K6Generator {
     private fun generateStep(step: Step, builder: K6ScriptBuilder, context: GeneratorContext) {
         val (kind, name, detail) = describeStep(step)
         val occurrence = context.nameCounters.merge("occurrence:$kind\u0000$name", 1, Int::plus)!! - 1
+        // node id of the Check User Path K6 events = rank in pre-order, counted in every mode (same as the source map)
+        val node = context.nodeIndex++
+        val parentNode = context.currentNode
+        context.currentNode = node
         if (context.sourceMap) beginMarker(builder, context, kind, name, detail)
+        if (context.validationTags) builder.line("nlB($node${ValidationTrace.beginOptions(step, context)}); ${ValidationTrace.MARK}")
         val issuesBefore = context.issues.size
         generateStepBody(step, builder, context)
+        if (context.validationTags) builder.line("${ValidationTrace.endCall(step, node)} ${ValidationTrace.MARK}")
         if (context.sourceMap) endMarker(builder, context)
+        context.currentNode = parentNode
         // Issues raised inside this element (extractors) get its occurrence index
         for (i in issuesBefore until context.issues.size) {
             val issue = context.issues[i]
@@ -655,6 +756,8 @@ class K6Generator {
                 builder.closeBlock()
                 builder.openBlock("catch (e)")
                 builder.line("console.warn('JavaScript step error: ' + e.message);")
+                // Check User Path K6: the error is caught here, the element is reported « JS-KO » with its message
+                if (context.validationTags) builder.line("nlFail(\"JavaScript : \" + nlMsg(e)); ${ValidationTrace.MARK}")
                 builder.closeBlock()
             }
 

@@ -378,6 +378,16 @@ class NeoLoadXmlParser {
             ))
         }
 
+        // Password variables: the encrypted value is never read; the script takes it from the environment
+        forEachElement(doc, "variable-password") { el ->
+            variables.add(PasswordVariable(
+                name = el.getAttribute("name"),
+                description = getDescriptionText(el),
+                changePolicy = policyFromInt(el.getAttribute("policy")),
+                scope = rangeToScope(el.getAttribute("range")),
+            ))
+        }
+
         // List variables (inline table; NeoLoad stores the rows as a Java-serialized String[][])
         forEachElement(doc, "variable-list") { el ->
             val columns = columnsByNumber(el)
@@ -487,7 +497,29 @@ class NeoLoadXmlParser {
         val containerEl = containers.item(0) as Element
 
         val steps = resolveEmbeddedActions(containerEl, uidIndex, ctx)
-        return Container(steps = steps)
+        return Container(steps = steps, pacing = parsePacing(containerEl, ctx))
+    }
+
+    /**
+     * Pacing of a container (in seconds): `MODE_NO_PACING`, `MODE_PACING_SIMPLE` (pacingValue) or a random
+     * pacing between pacingStart and pacingEnd. Disabled pacing keeps its value in the XML: it is ignored.
+     */
+    internal fun parsePacing(el: Element, ctx: ParserContext): Pacing? {
+        val mode = el.getAttribute("pacingMode")
+        if (mode.isEmpty() || mode == "MODE_NO_PACING") return null
+        fun seconds(attr: String) = el.getAttribute(attr).replace(',', '.').toDoubleOrNull()
+        return when {
+            mode == "MODE_PACING_SIMPLE" -> seconds("pacingValue")?.takeIf { it > 0 }?.let { Pacing(it) }
+            mode.contains("RANGE") || mode.contains("RANDOM") -> {
+                val start = seconds("pacingStart") ?: 0.0
+                val end = seconds("pacingEnd") ?: 0.0
+                if (end > 0) Pacing(minOf(start, end), maxOf(start, end)) else null
+            }
+            else -> {
+                ctx.warn("Pacing mode '$mode' not supported: no pacing in k6")
+                null
+            }
+        }
     }
 
     /**

@@ -261,6 +261,8 @@ object SqlGenerator {
             line("sqlDuration.add(Date.now() - t0, { name });")
             line("sqlErrors.add(1, { name });")
             line("console.error(`SQL ${'$'}{name}: ${'$'}{e}`);")
+            // Check User Path K6: the error is swallowed here, the SQL element is reported in error with its message
+            if (context.validationTags) line("nlFail(\"SQL \" + name + \" : \" + e); ${ValidationTrace.MARK}")
             line("return null;")
             closeBlock()
         }
@@ -275,6 +277,8 @@ object SqlGenerator {
             line("sqlDuration.add(Date.now() - t0, { name });")
             line("sqlErrors.add(1, { name });")
             line("console.error(`SQL ${'$'}{name}: ${'$'}{e}`);")
+            // Check User Path K6: the error is swallowed here, the SQL element is reported in error with its message
+            if (context.validationTags) line("nlFail(\"SQL \" + name + \" : \" + e); ${ValidationTrace.MARK}")
             line("return [];")
             closeBlock()
         }

@@ -80,6 +80,7 @@ class VariableInliner(
             is CounterVariable -> "\${counter_${SanitizeName.toJsIdentifier(varName)}()}"
             is RandomNumberVariable -> "\${random_${SanitizeName.toJsIdentifier(varName)}()}"
             is JavaScriptVariable -> "\${js_${SanitizeName.toJsIdentifier(varName)}()}"
+            is PasswordVariable -> "\${password_${SanitizeName.toJsIdentifier(varName)}}"
             null -> {
                 // SQL result set exposed by sqlVariables(ctx, name, rows): ${name}, ${name_col}, ${name_col_N}, ${name_col_count}
                 val sqlBase = sqlResultNames.firstOrNull { varName == it || varName.startsWith("${it}_") }

@@ -39,6 +39,12 @@ class K6CheckOptionsDialog extends JDialog {
         String proxyMode = "none";
         String proxyName = "";
         boolean insecureTls = false;
+        /** Refresh period of the Check User Path K6 window while k6 runs (ms). */
+        int refreshMs = 250;
+        /** The table follows the last element played as long as no line is selected. */
+        boolean followTail = true;
+        /** « Différence » column: replayed response compared to the recorded one (like NeoLoad's option). */
+        boolean computeDiff = true;
 
         static Options load() {
             Options o = new Options();
@@ -64,6 +70,9 @@ class K6CheckOptionsDialog extends JDialog {
             o.proxyMode = PREFS.get("proxyMode", "none");
             o.proxyName = PREFS.get("proxyName", "");
             o.insecureTls = PREFS.getBoolean("insecureTls", false);
+            o.refreshMs = Math.max(50, Math.min(5000, PREFS.getInt("refreshMs", 250)));
+            o.followTail = PREFS.getBoolean("followTail", true);
+            o.computeDiff = PREFS.getBoolean("computeDiff", true);
             return o;
         }
 
@@ -128,6 +137,9 @@ class K6CheckOptionsDialog extends JDialog {
             PREFS.put("proxyMode", proxyMode);
             PREFS.put("proxyName", proxyName);
             PREFS.putBoolean("insecureTls", insecureTls);
+            PREFS.putInt("refreshMs", refreshMs);
+            PREFS.putBoolean("followTail", followTail);
+            PREFS.putBoolean("computeDiff", computeDiff);
         }
 
         /** Extensions of the requests not played (".css"…), empty when the filter is off. */
@@ -182,6 +194,9 @@ class K6CheckOptionsDialog extends JDialog {
     private final JComboBox<String> customProxies = new JComboBox<>();
     private final JCheckBox insecureTls = new JCheckBox("Ignorer la vérification TLS (K6_INSECURE_SKIP_TLS_VERIFY=true)");
     private final JLabel proxyPreview = new JLabel(" ");
+    private final JSpinner refresh = new JSpinner(new SpinnerNumberModel(250, 50, 5000, 50));
+    private final JCheckBox follow = new JCheckBox("Suivre le dernier élément joué (tant qu'aucune ligne n'est sélectionnée)");
+    private final JCheckBox diff = new JCheckBox("Calculer le taux de différence des réponses (colonne « Différence »)");
 
     K6CheckOptionsDialog(Window owner, Options options, String userPath, List<com.neotys.k6.model.Request> requests) {
         super(owner, "Options du Check User Path K6", ModalityType.APPLICATION_MODAL);
@@ -202,6 +217,8 @@ class K6CheckOptionsDialog extends JDialog {
         sections.add(proxySection());
         sections.add(Box.createVerticalStrut(8));
         sections.add(playbackSection());
+        sections.add(Box.createVerticalStrut(8));
+        sections.add(displaySection());
         sections.add(Box.createVerticalStrut(8));
         sections.add(staticSection());
         content.add(sections, BorderLayout.CENTER);
@@ -299,6 +316,22 @@ class K6CheckOptionsDialog extends JDialog {
         bodies.add(new JLabel(" Ko"));
         keepBodies.addActionListener(e -> bodyLimit.setEnabled(keepBodies.isSelected()));
         p.add(bodies, at(0, 4));
+        return p;
+    }
+
+    /** Display of the Check User Path K6 while k6 runs (refresh period, auto-scroll) and the « Différence » column. */
+    private JPanel displaySection() {
+        JPanel p = section("Affichage en temps réel");
+        JPanel r = new JPanel(new FlowLayout(FlowLayout.LEFT, 4, 0));
+        r.add(new JLabel("Rafraîchir toutes les"));
+        refresh.setToolTipText("Période d'affichage des éléments joués (50 à 5 000 ms)");
+        r.add(refresh);
+        r.add(new JLabel("ms pendant la vérification"));
+        p.add(r, at(0, 0));
+        p.add(follow, at(0, 1));
+        diff.setToolTipText("Comme l'option « Activer le calcul du taux de différence » de NeoLoad : réponse rejouée comparée "
+                + "à la réponse enregistrée (jamais comptée dans le verdict)");
+        p.add(diff, at(0, 2));
         return p;
     }
 
@@ -465,6 +498,9 @@ class K6CheckOptionsDialog extends JDialog {
         }
         insecureTls.setSelected(options.insecureTls);
         updateProxyPreview();
+        refresh.setValue(options.refreshMs);
+        follow.setSelected(options.followTail);
+        diff.setSelected(options.computeDiff);
     }
 
     private void apply() {
@@ -484,6 +520,9 @@ class K6CheckOptionsDialog extends JDialog {
         options.proxyMode = probe.proxyMode;
         options.proxyName = probe.proxyName;
         options.insecureTls = probe.insecureTls;
+        options.refreshMs = (Integer) refresh.getValue();
+        options.followTail = follow.isSelected();
+        options.computeDiff = diff.isSelected();
         options.save();
     }
 

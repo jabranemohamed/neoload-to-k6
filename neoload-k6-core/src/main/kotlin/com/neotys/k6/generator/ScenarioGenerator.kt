@@ -58,6 +58,9 @@ object ScenarioGenerator {
             }
             endMark(builder, context)
         }
+        // Populations with several User Paths pick one per virtual user (exec.vu.idInTest)
+        val multiPath = scenario.populations.any { (popByName[it.name]?.userPaths?.size ?: 0) > 1 }
+        if (multiPath) builder.line("import exec from 'k6/execution';")
 
         generate(scenario, slaProfiles, builder, context)
 
@@ -81,28 +84,45 @@ object ScenarioGenerator {
                     builder.comment("Population ${pop.name}: 100% ${paths[0].name}")
                     builder.block("export function $fn()") { line("$ident.default();") }
                 } else {
-                    builder.comment("Population ${pop.name}: " + paths.joinToString(", ") { "${fmtPct(it.distribution)}% ${it.name}" } + " (weighted random choice per iteration)")
+                    // Like NeoLoad, a virtual user plays ONE User Path of the population for the whole test (its Init,
+                    // session and End belong to that path): the path is chosen once per VU, by VU number
+                    builder.comment("Population ${pop.name}: " + paths.joinToString(", ") { "${fmtPct(it.distribution)}% ${it.name}" } +
+                        " (one User Path per virtual user, like NeoLoad)")
+                    builder.line("const mix_$fn = [" + paths.joinToString(", ") { "[${fmtPct(it.distribution)}, ${importNames[it.name]!!}]" } + "];")
+                    builder.line("let up_$fn = null;")
                     builder.block("export function $fn()") {
-                        line("const r = Math.random() * 100;")
-                        var cumul = 0.0
-                        for ((i, up) in paths.withIndex()) {
-                            cumul += up.distribution
-                            val ident = importNames[up.name]!!
-                            if (i < paths.size - 1) line("if (r < ${fmtPct(cumul)}) return $ident.default();")
-                            else line("return $ident.default();")
-                        }
+                        line("if (up_$fn === null) up_$fn = nlPathOfVu(mix_$fn, exec.vu.idInTest);")
+                        line("return up_$fn.default();")
                     }
                 }
                 endMark(builder, context)
             }
             endMark(builder, context)
 
-            // Init runs per VU inside each User Path's default function; End runs once in teardown()
+            if (multiPath) {
+                builder.emptyLine()
+                builder.comment("User Path of a virtual user: VU n takes the path furthest below its percentage after n-1 VUs,")
+                builder.comment("so the split matches the population at every load level (30 VU at 11/11/…/5 % → 4/3/…/2)")
+                builder.openBlock("function nlPathOfVu(mix, vu)")
+                builder.line("const assigned = mix.map(() => 0);")
+                builder.line("let choice = 0;")
+                builder.openBlock("for (let n = 1; n <= vu; n++)")
+                builder.line("let best = -Infinity;")
+                builder.line("mix.forEach((m, i) => { const gap = (m[0] * n) / 100 - assigned[i]; if (gap > best) { best = gap; choice = i; } });")
+                builder.line("assigned[choice]++;")
+                builder.closeBlock()
+                builder.line("return mix[choice][1];")
+                builder.closeBlock()
+            }
+
+            // Init runs per VU inside each User Path's default function; End per VU after its last iteration
+            // when k6 knows it (fixed iterations), otherwise once in teardown()
             if (importNames.isNotEmpty()) {
                 builder.emptyLine()
                 mark(builder, context, "lifecycle", "teardown()", "End des parcours")
                 builder.comment("Init containers run in each User Path's default function, once per VU (like NeoLoad)")
-                builder.comment("End containers of the User Paths, run once by k6 at the end of the test")
+                builder.comment("End containers: played by each VU after its last iteration when the population plays a fixed number")
+                builder.comment("of iterations; otherwise (duration-based test) once here by k6 at the end of the test")
                 builder.block("export function teardown()") {
                     for ((_, ident) in importNames) line("if ($ident.teardown) $ident.teardown();")
                 }
@@ -126,6 +146,9 @@ object ScenarioGenerator {
         builder.emptyLine()
         mark(builder, context, "options", "options k6", scenario?.name)
         builder.openBlock("export const options =")
+        // NeoLoad keeps the session of a virtual user (Init login included) between iterations; k6 empties the
+        // cookie jar after each iteration by default. "Reset user session" paths clear the jar themselves.
+        builder.line("noCookiesReset: true, // cookies kept between iterations, like NeoLoad")
 
         if (scenario != null && scenario.populations.isNotEmpty()) {
             generateScenarios(scenario, builder, context)
@@ -223,7 +246,7 @@ object ScenarioGenerator {
                 }
                 is CustomLoad -> {
                     mark(builder, context, "load-policy", "Charge personnalisée", "${policy.nodes.size} points, max ${policy.maxUsers} VU")
-                    generateCustomLoad(policy, builder)
+                    generateCustomLoad(policy, pop, builder)
                     endMark(builder, context)
                     durationNote(pop, builder, context)
                 }
@@ -315,7 +338,7 @@ object ScenarioGenerator {
      * K6 stages where each stage is a transition between two consecutive nodes:
      *   { duration: '<deltaTime>', target: <users> }
      */
-    private fun generateCustomLoad(policy: CustomLoad, builder: K6ScriptBuilder) {
+    private fun generateCustomLoad(policy: CustomLoad, pop: PopulationPolicy, builder: K6ScriptBuilder) {
         builder.line("executor: 'ramping-vus',")
 
         val nodes = policy.nodes
@@ -338,6 +361,11 @@ object ScenarioGenerator {
                 builder.line("  { duration: '$durationStr', target: ${node.users} }, // t=${formatDuration(node.timeSeconds)}")
             }
             previousTime = node.timeSeconds
+        }
+        // NeoLoad keeps the last load until the end of the test (duration policy or length of the custom policy)
+        val end = (pop.durationPolicy as? ByTime)?.let { durationSeconds(it.duration)?.toInt() } ?: policy.totalLengthSeconds
+        if (end > previousTime) {
+            builder.line("  { duration: '${formatDuration(end - previousTime)}', target: ${nodes.last().users} }, // t=${formatDuration(end)}: last load held until the end, like NeoLoad")
         }
 
         builder.line("],")

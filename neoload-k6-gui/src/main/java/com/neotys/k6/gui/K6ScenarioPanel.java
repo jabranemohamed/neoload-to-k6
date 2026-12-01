@@ -446,6 +446,10 @@ class K6ScenarioPanel extends JPanel {
             SwingUtilities.invokeLater(() -> {
                 launching = false;
                 launchButton.setEnabled(true);
+                // NeoLoad password variables are not exported: their values are asked here (memory only)
+                java.nio.file.Path exportDir = p.getScenarioFile().getParent().getParent();
+                java.util.List<String> secrets = com.neotys.k6.validate.SessionSecrets.requiredIn(exportDir);
+                if (!SecretPrompt.ensure(this, secrets)) { setStatus("Lancement annulé : mot de passe non fourni.", false); return; }
                 if (confirm && !confirmLaunch(p, options)) { setStatus("Lancement annulé.", false); return; }
                 startRun(runner, p, options);
             });

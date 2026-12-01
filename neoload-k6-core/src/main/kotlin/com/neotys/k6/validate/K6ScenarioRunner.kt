@@ -228,6 +228,8 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
             val pb = ProcessBuilder(cmd).directory(prepared.scenarioFile.parent.toFile()).redirectErrorStream(true)
             pb.environment()["K6_NO_USAGE_REPORT"] = "true"
             if (options.webDashboard) pb.environment()["K6_WEB_DASHBOARD"] = "true"
+            // passwords typed in NeoLoad (password variables): environment of k6 only, never the command line
+            pb.environment().putAll(SessionSecrets.environment())
             // proxy: config/proxy.env written by the export, applied like run.sh / run.ps1 (password from the options only)
             val proxyEnv = com.neotys.k6.config.EnvFile.applyTo(pb.environment(),
                 prepared.scenarioFile.parent.parent.resolve(com.neotys.k6.config.ProxyConfig.FILE), options.proxy?.password)

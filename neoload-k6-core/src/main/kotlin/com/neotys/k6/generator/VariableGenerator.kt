@@ -26,8 +26,26 @@ object VariableGenerator {
                 is CounterVariable -> generateCounter(variable, builder)
                 is RandomNumberVariable -> generateRandom(variable, builder)
                 is JavaScriptVariable -> generateJavaScript(variable, builder, context)
+                is PasswordVariable -> generatePassword(variable, builder, context)
             }
         }
+    }
+
+    /**
+     * NeoLoad password variable: the value is encrypted in the project and never exported. The script
+     * reads it from the environment and stops at load time when it is missing (rather than sending
+     * the variable name as the password). The K6 tools of NeoLoad recognise [PasswordVariable.MISSING_MARKER].
+     */
+    private fun generatePassword(variable: PasswordVariable, builder: K6ScriptBuilder, context: GeneratorContext) {
+        val varName = SanitizeName.toJsIdentifier(variable.name)
+        val env = variable.envName
+        builder.comment("Password variable: ${variable.name} (encrypted in NeoLoad, never exported): give it at run time, e.g. --env $env=…")
+        builder.line("const password_$varName = __ENV.$env;")
+        builder.line("if (!password_$varName) throw new Error('${PasswordVariable.MISSING_MARKER}$env ${escapeJs(variable.name)} : mot de passe NeoLoad non exporté, à fournir au lancement (--env $env=… ou variable d\\'environnement $env)');")
+        context.issues.add(ConversionIssue(IssueLevel.WARNING,
+            "Variable mot de passe \${${variable.name}} : valeur chiffrée dans NeoLoad, non exportée ; " +
+                "à fournir au lancement dans la variable d'environnement $env (--env $env=…)",
+            variable = variable.name))
     }
 
     private fun generateConstant(variable: ConstantVariable, builder: K6ScriptBuilder) {

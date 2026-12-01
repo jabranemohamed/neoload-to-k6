@@ -21,7 +21,7 @@ object RequestGenerator {
         // Check User Path K6: static resources can be skipped (unless they extract a variable)
         if (context.validationTags && request.extractors.isEmpty() && extensionOf(request.url) in context.ignoreExtensions) {
             request.name?.let { builder.comment(it) }
-            builder.line("nlTrace($traceId, null, ctx, [], true, ${request.recordedStatus ?: 0}); // static resource not played (Check User Path K6 option)")
+            builder.line("nlTrace($traceId, null, ctx, [], true, ${request.recordedStatus ?: 0}, { n: ${context.currentNode} }); // static resource not played (Check User Path K6 option)")
             return
         }
 
@@ -118,16 +118,19 @@ object RequestGenerator {
         }
 
         // Generate assertions
-        if (hasAssertions && responseVar != null) {
+        val checks = if (hasAssertions && responseVar != null) {
             AssertionGenerator.generate(responseVar, request.assertions, builder, context, request.name)
-        }
+        } else emptyList()
 
-        // Check User Path K6: trace the request, its response and the variables it extracted
+        // Check User Path K6: trace the request, its response, the variables it extracted and each assertion
+        // (the 6 first arguments are unchanged: Claude's correlation instructions rely on them)
         if (context.validationTags) {
             val vars = request.extractors.joinToString(", ") { ext ->
                 "['${escapeJs(ext.name)}', '${SanitizeName.toJsIdentifier(ext.name)}', ${ext.defaultValue?.let { "'${escapeJs(it)}'" } ?: "null"}]"
             }
-            builder.line("nlTrace($traceId, __nlLast, ctx, [$vars], false, ${request.recordedStatus ?: 0});")
+            val asr = checks.joinToString(", ") { (label, predicate) -> "[${AssertionGenerator.jsLabel(label)}, (r) => $predicate]" }
+            val o = "{ n: ${context.currentNode}" + (if (asr.isEmpty()) "" else ", a: [$asr]") + " }"
+            builder.line("nlTrace($traceId, __nlLast, ctx, [$vars], false, ${request.recordedStatus ?: 0}, $o);")
         }
     }
 

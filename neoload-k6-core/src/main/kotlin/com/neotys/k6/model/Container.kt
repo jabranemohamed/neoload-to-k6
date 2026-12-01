@@ -9,7 +9,17 @@ data class Container(
     val slaProfile: String? = null,
     val steps: List<Step> = emptyList(),
     val assertions: List<Assertion> = emptyList(),
+    /** NeoLoad pacing of the container (Actions): minimum duration of one iteration, null = no pacing. */
+    val pacing: Pacing? = null,
 )
+
+/**
+ * NeoLoad pacing: an iteration lasts at least [minSeconds] (fixed pacing) or a random duration between
+ * [minSeconds] and [maxSeconds] (random pacing). If the iteration takes longer, the next one starts at once.
+ */
+data class Pacing(val minSeconds: Double, val maxSeconds: Double = minSeconds) {
+    val isRandom: Boolean get() = maxSeconds > minSeconds
+}
 
 /**
  * A named transaction groups steps for metrics reporting.

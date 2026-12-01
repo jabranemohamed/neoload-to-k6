@@ -343,7 +343,8 @@ class K6ValidatorTest {
         K6Validator().withoutThinkTimes(script)
         val text = Files.readString(script)
         assertThat(text).contains("import { group } from 'k6';")
-        assertThat(text).contains("function sleep() {}")
+        // not played: only counted as a computed wait by the Check User Path K6 events (nlWait), when they exist
+        assertThat(text).contains("function sleep(s) { if (typeof nlWait === 'function') nlWait(s); }")
         assertThat(text).contains("sleep(13.2);")
         val k6 = K6Validator.findK6()
         if (k6 != null) {

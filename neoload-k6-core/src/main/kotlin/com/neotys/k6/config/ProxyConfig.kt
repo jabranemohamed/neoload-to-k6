@@ -150,8 +150,12 @@ object EnvFile {
      * Environment derived from the file's variables, like the launchers: `HTTP_PROXY` / `HTTPS_PROXY` (with
      * `PROXY_USER:PROXY_PASSWORD@` when a user is set), `NO_PROXY`, their lowercase twins (Node, npm, curl),
      * `K6_INSECURE_SKIP_TLS_VERIFY`. Empty when `PROXY_URL` is empty (apart from `NO_PROXY` / TLS if set).
+     *
+     * Without `PROXY_URL`, k6 keeps the proxy of its environment (`HTTPS_PROXY` set in Windows, e.g. Zscaler): its
+     * `NO_PROXY` must then be kept too, merged with the file's, or the internal hosts it excludes (`.grdf.net`) would
+     * be sent to that proxy ("Bad Gateway").
      */
-    fun proxyEnvironment(vars: Map<String, String>, password: String?): Map<String, String> {
+    fun proxyEnvironment(vars: Map<String, String>, password: String?, inherited: Map<String, String> = System.getenv()): Map<String, String> {
         val out = LinkedHashMap<String, String>()
         val url = vars["PROXY_URL"]?.trim().orEmpty()
         if (url.isNotEmpty()) {
@@ -165,7 +169,10 @@ object EnvFile {
             out["http_proxy"] = proxy
             out["https_proxy"] = proxy
         }
-        vars["NO_PROXY"]?.trim()?.takeIf { it.isNotEmpty() }?.let { out["NO_PROXY"] = it; out["no_proxy"] = it }
+        val own = vars["NO_PROXY"]?.trim().orEmpty()
+        val kept = if (url.isEmpty()) (inherited["NO_PROXY"] ?: inherited["no_proxy"]).orEmpty().trim() else ""
+        val noProxy = (own.split(',') + kept.split(',')).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(",")
+        if (noProxy.isNotEmpty()) { out["NO_PROXY"] = noProxy; out["no_proxy"] = noProxy }
         vars["K6_INSECURE_SKIP_TLS_VERIFY"]?.trim()?.takeIf { it.equals("true", true) }?.let { out["K6_INSECURE_SKIP_TLS_VERIFY"] = "true" }
         return out
     }

@@ -56,6 +56,16 @@ class K6ScriptBuilder {
     }
 
     /**
+     * Closes the current block and opens the next one on the same line (e.g., "} finally {", "} else {").
+     */
+    fun nextBlock(header: String): K6ScriptBuilder {
+        indentLevel--
+        line("} $header {")
+        indentLevel++
+        return this
+    }
+
+    /**
      * Convenience for opening and closing a block inline.
      */
     inline fun block(header: String, suffix: String = "", content: K6ScriptBuilder.() -> Unit): K6ScriptBuilder {

@@ -489,7 +489,8 @@ final class K6DesignTabInjector {
     //   select A|B|C      select a node of NeoLoad's User Path tree by labels (e.g. MyPath|Actions|Tx|/login)
     //   k6select A|B      select a node of the displayed K6 panel's own tree (e.g. Configuration Kafka|Identifiants SASL)
     //   k6validate        open « Check User Path K6 »    k6check   open « Vérifier la conversion » of the displayed K6 panel
-    //   cuprun | cuprow N | cuptab Réponse   run the Check User Path K6 window, select its row N, select a details tab
+    //   cuprun | cuprow N | cuptab Réponse   run the Check User Path K6 window, select its N-th request, select a details tab
+    //   cupstop | cupstate | cupwait | cuprefresh 250   stop the run, log its state, log « cupwait done » at the end, refresh period
     //   view-design | view-runtime | view-results   click NeoLoad's main navigation buttons
     //   tab-runtime       select the K6 tab of the Runtime view      rtselect Pop|Charge   select in its tree
     //   capture           write ~/.neotys/neoload-k6-capture.png
@@ -654,6 +655,16 @@ final class K6DesignTabInjector {
                         if (c.equals("cuprun")) d.runCheck();
                         else if (c.startsWith("cuprow ")) d.selectRow(Integer.parseInt(c.substring(7).trim()));
                         else d.selectTab(c.substring(7).trim());
+                    }
+                } else if (c.equals("cupstop") || c.equals("cupstate") || c.equals("cupwait") || c.startsWith("cuprefresh ")) {
+                    // real-time Check User Path K6: stop, state line in the log, « cupwait done » at the end, refresh period
+                    K6LivePanel showing = showingPanel();
+                    K6CheckUserPathDialog d = showing == null ? null : showing.checkUserPathDialog();
+                    if (d != null) {
+                        if (c.equals("cupstop")) d.stopRun();
+                        else if (c.equals("cupstate")) NeoLoadK6Agent.log("K6 tab: cupstate " + d.stateLine());
+                        else if (c.equals("cupwait")) d.whenDone(() -> NeoLoadK6Agent.log("K6 tab: cupwait done " + d.stateLine()));
+                        else d.setRefreshMs(Integer.parseInt(c.substring("cuprefresh ".length()).trim()));
                     }
                 } else if (c.startsWith("k6select ")) {
                     K6LivePanel showing = showingPanel();

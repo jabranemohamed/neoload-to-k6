@@ -172,10 +172,40 @@ calqué sur le Check User Path de NeoLoad ; le moteur est `validate/K6Validator.
 2. `k6 inspect`, puis `k6 run --vus 1 --iterations N --console-output k6-console.log --out json=…` ; les lignes
    logfmt de la console sont décodées (`goUnquote`, y compris `\U00xxxxxx`) puis lues avec Jackson (`parseTraces`).
 
-Fenêtre : barre (parcours, **Lancer**, **Options…**, verdict), **arbre** du parcours comme l'onglet K6
-(Init / Actions, ou « Actions · itération k » si N > 1 / End ; ✔ vert, ✖ rouge remonté aux conteneurs, « – ignorée »,
-○ non jouée), **tableau** des requêtes dans l'ordre d'exécution (temps, action, statut, enregistré, durée, itération),
-synchronisé avec l'arbre, et onglets **Détails** (verdict, statut k6/enregistré, URL jouée, redirection NeoLoad,
+**Affichage en temps réel, comme « Valider un Parcours Utilisateur » de NeoLoad** : pendant que k6 joue, le fichier
+`--console-output` est suivi par `validate/ConsoleTail.kt` (k6 l'écrit ligne par ligne ; fichier ouvert et refermé à chaque
+passage pour Windows, découpe sur `\n` avant le décodage UTF-8) et chaque ligne est donnée à `K6Validator.onTrace` /
+`onEvent` (propriétés d'instance : la signature de `validate` ne change pas ; `liveIntervalMs`, `stop()`). Le script de
+vérification émet un événement par élément (`generator/ValidationTrace.kt`, champ `ev`) : `start` (nom, nombre d'étapes),
+`iter`, `b` / `e` (début / fin de **chaque** élément, `n` = rang de l'étape en pré-ordre, Init -1, Actions -2, End -3 ;
+`e.st` ok / ko / abort / stop / skip, `w` = attente calculée non jouée), `req` / `sap` (la trace, avec `n`, la clé de tour
+`k` et le résultat de chaque assertion nommée `asr`), `tour`, `br` (branche If / Switch / Try), `x` (exception : élément,
+chemin, attrapeur), `fin` (exception qui a arrêté l'itération). Toutes les lignes d'instrumentation finissent par
+`// @nlv` (ou commencent par `nlTrace(`, ou sont dans le bloc `@nltrace`) : `ClaudeCorrelation.cleanForExport` les retire.
+Les littéraux de ces lignes sont entre guillemets doubles (le `ScriptOptimizer` ne remonte que les littéraux entre
+apostrophes). `validate/CheckTimeline.kt` (Kotlin pur, testé sans Swing) en fait les lignes du tableau : parcours,
+sections, transactions, **pages** (transaction de requêtes), boucles et **une ligne par tour**, conditions (branche jouée),
+requêtes, actions SAP, scripts (JS-OK / JS-KO), délais (« non joué »), avec leur état (en cours, ✔, ✖, ignorée, interrompu,
+arrêté) ; `notPlayed` dit pourquoi un élément de l'arbre n'a pas été joué (branche non prise = neutre ; après une
+exception, le délai max ou une erreur k6 = **erreur** ; arrêt utilisateur). La fenêtre ne lit aucun fichier : les fils k6
+déposent les événements dans une file, un `javax.swing.Timer` (option **Rafraîchir toutes les X ms**, 250 par défaut)
+les applique, insère les nouvelles lignes, repeint les lignes et les nœuds de l'arbre qui changent ; « Suivre » fait
+défiler jusqu'au dernier élément tant qu'aucune ligne n'est sélectionnée ; **Arrêter** tue k6 (les éléments joués
+restent) ; fermer la fenêtre pendant un run demande confirmation et arrête k6 (l'onglet K6 ne remplace jamais une
+fenêtre dont la vérification tourne). Verdict : compte les éléments non joués après une erreur et une itération
+interrompue par une exception (k6 sort pourtant avec 0) ; une assertion en échec rend sa requête rouge (les checks k6
+de la sortie JSON ne sont comptés à part que si aucune assertion de trace n'a échoué). Colonne **Différence** (option) :
+`ResponseDiff` = part des caractères qui diffèrent entre la réponse rejouée et la réponse enregistrée (sacs de jetons
+pondérés, approximation du calcul de NeoLoad), hors verdict, en orange au-delà de 30 %.
+
+Fenêtre : barre (parcours, **Lancer**, **Arrêter**, **Options…**, verdict / compteur provisoire « ● En cours : 12 / 44 »),
+**arbre** du parcours comme l'onglet K6 (Init / Actions, ou « Actions · itération k » si N > 1 / End ; ✔ vert, ✖ rouge
+remonté aux conteneurs, ● en cours, horloge = en attente, « – ignorée », ○ non jouée, ! interrompue, ■ arrêtée),
+**tableau chronologique** façon NeoLoad (Date, Action avec retrait et icône, Code de réponse, Enregistré, Assertions,
+Différence, Durée, Itération ; « Erreur suivante », « Suivre »), synchronisé avec l'arbre (la ligne choisie donne
+l'occurrence exacte d'une requête jouée dans une boucle), et onglets **Détails** (résumé du parcours façon NeoLoad :
+pages, requêtes, données reçues, temps d'exécution avec les attentes non jouées, erreurs, exceptions ; pour une requête :
+verdict, statut k6/enregistré, URL jouée, redirection NeoLoad,
 variables trouvées, lignes k6), **Requête** (envoyée, JSON indenté), **Réponse** (statut + en-têtes ; sous-onglets
 Corps, Rendu HTML simplifié sans scripts/images, **Enregistré (NeoLoad)** = `recorded-responses/res_…` +
 en-têtes `responseHeaders` du projet), **Variables** (NeoLoad / `ctx.x` / valeur / ✔✖, infobulles de
@@ -185,7 +215,8 @@ enregistré (sauf deux statuts < 400) ou variable non trouvée (valeur par défa
 
 **Options…** (`K6CheckOptionsDialog`, mémorisées par `Preferences`) : binaire k6, variables `--env`, **proxy** (section
 « Proxy des rejeux et de l'export » ci-dessous), délai max,
-**Jouer N itération(s) des Actions** (Init au 1er tour, End une fois), think times, comparaison aux statuts
+**Jouer N itération(s) des Actions** (Init au 1er tour, End une fois par le VU après le dernier tour, avec sa session),
+think times, comparaison aux statuts
 enregistrés, corps conservés (Ko), **ressources statiques ignorées** par extension (`.css`, images
 `.jpg .jpeg .png .gif .webp .svg .bmp`, icônes `.ico` cochés par défaut ; polices, `.js`, autres extensions au choix),
 avec le décompte pour le parcours. Une requête statique qui porte un extracteur est toujours jouée. Vérifié sur SMK :
@@ -517,9 +548,9 @@ La vue **Runtime** reçoit aussi un onglet **K6**, après **Runtime Users** (`K6
 - `import * as path_x from '../scripts/<parcours>.js'` pour chaque parcours des populations ;
 - `export const options = { scenarios: { <population>: { exec, executor, … } } }` : une population =
   un scénario k6 (voir le tableau « Ce qui est converti ») ;
-- `export function <population>(data)` qui appelle le parcours (choix aléatoire pondéré si la
-  population répartit plusieurs parcours), `teardown()` qui enchaîne les End des parcours (l'Init est joué par
-  chaque VU dans la fonction `default` du parcours).
+- `export function <population>(data)` qui appelle le parcours (un parcours fixé par VU, `nlPathOfVu`, si la
+  population répartit plusieurs parcours), `teardown()` qui enchaîne les End des parcours quand les VU n'ont pas pu
+  les jouer eux-mêmes (test à la durée ; l'Init est joué par chaque VU dans la fonction `default` du parcours).
 
 L'arbre de gauche reprend le scénario : populations (charge, durée, délais de démarrage/arrêt), imports,
 fonctions, cycle de vie ; cliquer une population ou une politique surligne ses lignes, chaque bloc de
@@ -586,7 +617,9 @@ tab-userpaths                         # revient sur User Paths
 select Parcours|Actions|Tx|/api/x     # sélectionne un nœud de l'arbre NeoLoad (libellés séparés par |)
 k6select Configuration Kafka|TLS      # sélectionne un nœud de l'arbre du panneau K6 affiché
 k6validate                            # ouvre « Check User Path K6 » dans le panneau K6 affiché
-cuprun | cuprow 15 | cuptab Réponse   # lance la vérification, sélectionne la ligne 15, choisit un onglet (Détails, Requête, Réponse, Rendu HTML, Variables, Code k6…)
+cuprun | cuprow 15 | cuptab Réponse   # lance la vérification, sélectionne la 15e requête jouée, choisit un onglet (Détails, Requête, Réponse, Rendu HTML, Variables, Code k6…)
+cupstop | cupstate | cupwait          # arrête la vérification ; écrit son état dans le journal ; écrit « cupwait done » à la fin du run
+cuprefresh 250                        # période de rafraîchissement de la fenêtre (ms, pour la session)
 cupclose | rtclose                    # ferme la fenêtre Check User Path K6 / la fenêtre d'exécution terminée
 aicorr CDT01 - Navigation_IA ; aimodel opus ; airun   # ouvre « Corrélation k6 avec Claude », règle le modèle, lance ; aistop arrête
 k6check                               # ouvre « Vérifier la conversion » dans le panneau K6 affiché
@@ -671,7 +704,9 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 |---|---|
 | User Path `init` | `function nlInit()` appelée par `default function()` au **premier tour de chaque VU** (comme NeoLoad : même cookie jar et mêmes variables que les Actions ; `setup()` k6 tournerait une seule fois dans un cookie jar séparé et perdrait la session) |
 | User Path `actions` | `default function()` (`ctx` part des variables de l'Init) |
-| User Path `end` | `teardown()` |
+| User Path `actions` : pacing (`pacingMode` `MODE_PACING_SIMPLE` / plage, en secondes) | `nlPacing(__nlIterationStart, min[, max])` en fin d'itération : l'itération dure au moins le pacing (comme NeoLoad ; non joué par le Check User Path K6, qui neutralise `sleep`) |
+| Session entre itérations | `noCookiesReset: true` (options du script ou du scénario) : k6 vide le cookie jar après chaque itération par défaut, NeoLoad garde la session du VU (login de l'Init compris) ; les parcours « reset de session » vident le jar eux-mêmes |
+| User Path `end` | `function nlEnd(ctx)` jouée **par le VU après sa dernière itération** (même session, mêmes variables) quand k6 la connaît (`per-vu-iterations`, ou `shared-iterations` à 1 VU : `k6 run --iterations N`, Check User Path K6) ; sinon (test à la durée) une fois dans `teardown()` (`if (!nlEndPerVu()) nlEnd({})`), sans la session des VU. Les traces de validation de l'End gardent l'itération -1 |
 | Transaction / Container | `group('name', () => { ... })` |
 | HTTP Request | `http.get()` / `http.post()` / `http.request()` |
 | Headers | `COMMON_HEADERS` + `Object.assign()` |
@@ -688,6 +723,7 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 | Variable constante | `const VAR = __ENV.VAR \|\| 'default'` |
 | Variable date (`variable-date`, `variable-currentdate`) | fonction JS construite depuis le motif `SimpleDateFormat` (`yyyy-MM-dd'T'HH:mm:ss.SSS'Z'`, littéraux entre quotes, millisecondes, AM/PM, fuseau) avec l'incrément (secondes → années via `setDate`/`setMonth`…) |
 | Variable compteur | Closure avec incrément |
+| Variable mot de passe (`variable-password`) | Valeur chiffrée dans NeoLoad, **jamais lue ni exportée** : `const password_x = __ENV.X;` + arrêt au chargement avec `NL_SECRET_MISSING:X` si elle manque (au lieu d'envoyer le nom de la variable). WARNING dans `error.log`. Les outils K6 de NeoLoad demandent la valeur (`SecretPrompt`, champ masqué) et la gardent en mémoire pour la session (`SessionSecrets`), passée à k6 par l'**environnement du processus** (ni ligne de commande, ni journal, ni préférences) |
 | Variable random | `Math.random()` |
 | Variable JavaScript | Inline converti (`context.variableManager` → `ctx.`) |
 | Variable date courante | Fonction JS avec `Date` |
@@ -711,13 +747,13 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 | Variable liste (valeurs inline) | `SharedArray` avec les lignes embarquées (valeurs Java sérialisées décodées) + `get_<var>()` |
 | Ligne courante d'une variable fichier/liste | ordre aléatoire → ligne aléatoire ; politique « par VU » (`policy="4"`, fichiers d'utilisateurs) → une ligne par VU ; sinon (`policy="5"`, chaque itération : fichiers de données) ligne suivante à chaque itération du test (`exec.scenario.iterationInTest`, partagé entre VU comme NeoLoad), utilisable aussi dans l'Init et `teardown()` ; colonnes placées selon leur attribut `number`. **« Commencer à la ligne N »** (`offset`) : les N−1 premières lignes de données sont sautées (`data[(i + N-1) % data.length]`) — les testeurs avancent ce réglage quand les premières lignes sont consommées |
 | Élément désactivé (`enabled="false"`) | Ignoré (NeoLoad ne l'exécute pas) ; un avertissement donne le nombre d'éléments ignorés |
-| Population (Runtime) | un scénario k6 `<population>: { exec: '<population>', … }` + `export function <population>(data)` appelant le(s) parcours (répartition pondérée) |
+| Population (Runtime) | un scénario k6 `<population>: { exec: '<population>', … }` + `export function <population>(data)` appelant le(s) parcours. Plusieurs parcours : **un parcours par VU pour tout le test** comme NeoLoad (`nlPathOfVu(mix, exec.vu.idInTest)` : le VU n prend le parcours le plus en retard sur son pourcentage, donc le mix est respecté à chaque palier), pas un tirage à chaque itération |
 | Charge constante + durée « par temps » | `executor: 'constant-vus'`, `vus`, `duration` |
 | Charge constante + durée « par itération » | `executor: 'per-vu-iterations'`, `vus`, `iterations` |
 | Durée « sans limite » | `duration: __ENV.DURATION \|\| '1h'` + avertissement |
 | Ramp-up | `executor: 'ramping-vus'`, `startVUs`, `stages` (montée calculée depuis +N VU toutes les X, puis palier jusqu'à la fin de la durée) |
 | Pics | `ramping-vus` avec un cycle de `stages` min/max répété sur la durée |
-| Charge personnalisée | `ramping-vus` avec une stage par point |
+| Charge personnalisée | `ramping-vus` avec une stage par point, puis une stage qui garde la dernière charge jusqu'à la fin (durée « par temps » ou `totalLength` de la politique) |
 | Délai de démarrage / d'arrêt | `startTime` / `gracefulStop` |
 | SLA Profile | `options.thresholds` |
 
@@ -894,7 +930,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   ./gradlew -Dorg.gradle.java.home=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
   :neoload-k6-core:test
 
-# 86 tests couvrent : proxy (config/proxy.env, lanceurs, lecture des proxys NeoLoad, vrai k6 via un mini proxy authentifié), conditions (littéral / nom de variable nu), parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
+# 109 tests couvrent : Check User Path K6 en temps réel (CheckTimelineTest : lecture de la console, chronologie, non-joués, différence ; CheckUserPathLiveTest : instrumentation, export propre, événements reçus pendant un vrai run k6, Arrêter), proxy (config/proxy.env, lanceurs, lecture des proxys NeoLoad, vrai k6 via un mini proxy authentifié), conditions (littéral / nom de variable nu), parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
 # Gherkin (feature française : Contexte, Plan du scénario, formulaires, redirections, télémétrie, Exemples, source map),
 # connexion SSO SAML (formulaire postType 1 rejoué depuis ses paramètres, entités HTML numériques, en-tête Cookie variabilisé, redirection par refererUid ; vrai k6 + serveur local),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
@@ -1088,8 +1124,13 @@ ses nœuds requête rendent `[name=…;path=…;uid=…]` par `convertValueToTex
   dans un Switch, les cas puis Default ; dans un Try…Catch, Try puis Catch (`Step.children`, `UserPath.allSteps()`).
   Tout nouveau type de conteneur doit être ajouté partout, sinon l'arbre du Check
   User Path K6 associe les traces aux mauvaises requêtes.
-- **Mode vérification** (`validationTags`) : tags `nl_recorded`, `nlTrace`, `__nlLast` et requêtes statiques sautées
-  n'existent que pour le Check User Path K6 ; un export normal ne doit jamais les contenir.
+- **Mode vérification** (`validationTags`) : tags `nl_recorded`, `nlTrace`, événements `nlB` / `nlE` / `nlX`…, `__nlLast`
+  et requêtes statiques sautées n'existent que pour le Check User Path K6 ; un export normal ne doit jamais les contenir
+  (test `CheckUserPathLiveTest`). Toute ligne d'instrumentation ajoutée finit par `// @nlv` (sauf `nlTrace(` et le bloc
+  `@nltrace`). Le numéro `n` des événements est compté par `K6Generator.generateStep` dans **tous** les modes
+  (`GeneratorContext.nodeIndex`) : il doit rester égal au rang de l'étape dans le source map (`CheckTimeline.idOf`) ; un
+  nouveau générateur qui émettrait des marqueurs du source map **à l'intérieur** d'une étape casserait cette
+  correspondance (`start.nodes` ≠ nombre de nœuds : la fenêtre le signale).
 - **Init par VU** : l'Init est `nlInit()`, appelé par `default` au premier tour (même cookie jar et mêmes variables que
   les Actions) ; ne pas revenir à `setup()`, qui tourne une seule fois dans un cookie jar séparé et perd la session.
 - **Appelants Java** de classes Kotlin : `ConversionConfig` a `@JvmOverloads` ; ajouter les nouveaux paramètres **à la
@@ -1148,6 +1189,20 @@ ses nœuds requête rendent `[name=…;path=…;uid=…]` par `convertValueToTex
   séquentiel, 2 = aléatoire ; `whenOutOfValues` `CYCLE_VALUES` / `STOP_TEST` / `DEFAULT_VALUE` ; `offset` d'une
   variable fichier = numéro de la première ligne de **données** à lire (`getNumOfFirstRowData`, 1 = première ligne
   après l'en-tête). Quand un code NeoLoad est incertain, le lire dans ces JAR plutôt que le déduire.
+- Session et cycle de vie d'un VU (vérifié sur OLOTEC, 29/11/2026 ; `NeoLoadParityTest`) : la session (cookies) d'un VU
+  survit d'une itération à l'autre, l'End est joué par le VU avec sa session, un VU d'une population reste sur un seul
+  parcours, la dernière charge d'une politique est tenue jusqu'à la fin. Sans `noCookiesReset`, k6 perdait la session
+  du login de l'Init dès la 2ᵉ itération, et l'End joué dans `teardown()` partait sans session (déconnexion en erreur).
+- `pacingValue` / `pacingStart` / `pacingEnd` sont en secondes ; une valeur reste dans le XML quand le pacing est
+  désactivé (`MODE_NO_PACING`) : ne la lire que selon `pacingMode`.
+- Proxy « aucun » dans les options : k6 garde le proxy hérité de Windows (`HTTPS_PROXY` Zscaler sur le poste GRDF) ;
+  son `NO_PROXY` (`.grdf.net`, `.infra-grdf.com`) doit être **fusionné** avec celui de `config/proxy.env`, pas remplacé,
+  sinon les serveurs internes partent vers Zscaler (« Bad Gateway », statut 0 : Vega TR35, 29/11/2026).
+  `EnvFile.proxyEnvironment(…, inherited)`, `run.ps1` et `run.sh` le font ; avec un proxy choisi, son `NO_PROXY` seul vaut.
+  `run.ps1` n'a pas de bloc `param()` : PowerShell prenait le chemin du script, `--env` ou `-e` pour `-EnvFile`.
+- CLI hors NeoLoad : le parseur XML du JDK refuse certains `repository.xml` en XML 1.1 que NeoLoad lit (OLOTEC :
+  corps JSON se terminant par `]` dans un CDATA, « `]]]>` »). Contournement : mettre le `xercesImpl` de NeoLoad
+  devant (`java -cp "neoload-k6-cli.jar;<NeoLoad>\lib\xercesImpl-2.12.2.jar" com.neotys.k6.cli.MainKt …`).
 - Le Check User Path de NeoLoad ne joue pas les think times et compare au statut enregistré : le Check User Path K6 fait
   de même par défaut.
 

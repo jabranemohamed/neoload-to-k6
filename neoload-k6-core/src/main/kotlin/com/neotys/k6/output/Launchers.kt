@@ -37,7 +37,7 @@ object Launchers {
                 case "${'$'}key" in
                   PROXY_URL) PROXY_URL=${'$'}value ;;
                   PROXY_USER) PROXY_USER=${'$'}value ;;
-                  NO_PROXY) NO_PROXY=${'$'}value ;;
+                  NO_PROXY) FILE_NO_PROXY=${'$'}value ;;
                   K6_INSECURE_SKIP_TLS_VERIFY) K6_INSECURE_SKIP_TLS_VERIFY=${'$'}value ;;
                 esac
               done < "${'$'}ENV_FILE"
@@ -59,7 +59,10 @@ object Launchers {
               export HTTP_PROXY="${'$'}proxy" HTTPS_PROXY="${'$'}proxy" http_proxy="${'$'}proxy" https_proxy="${'$'}proxy"
               echo "Proxy : ${'$'}PROXY_URL${'$'}{PROXY_USER:+ (${'$'}PROXY_USER)}" >&2
             fi
-            if [ -n "${'$'}NO_PROXY" ]; then export NO_PROXY no_proxy="${'$'}NO_PROXY"; fi
+            # Without PROXY_URL, the proxy of the environment (if any) stays: its exclusions (NO_PROXY) stay too
+            INHERITED_NO_PROXY=${'$'}{NO_PROXY:-${'$'}{no_proxy:-}}
+            if [ -z "${'$'}PROXY_URL" ] && [ -n "${'$'}INHERITED_NO_PROXY" ]; then FILE_NO_PROXY="${'$'}{FILE_NO_PROXY:+${'$'}FILE_NO_PROXY,}${'$'}INHERITED_NO_PROXY"; fi
+            if [ -n "${'$'}FILE_NO_PROXY" ]; then export NO_PROXY="${'$'}FILE_NO_PROXY" no_proxy="${'$'}FILE_NO_PROXY"; fi
             if [ "${'$'}K6_INSECURE_SKIP_TLS_VERIFY" = "true" ]; then export K6_INSECURE_SKIP_TLS_VERIFY=true; fi
             @@RUN@@
         """.trimIndent().replace("@@RUN@@", run) + "\n"
@@ -67,17 +70,18 @@ object Launchers {
 
     fun ps1(tool: Tool = Tool.K6): String {
         val run = when (tool) {
-            Tool.K6 -> "\$k6 = if (\$env:K6_BINARY) { \$env:K6_BINARY } else { 'k6' }\n& \$k6 run @Args"
-            Tool.PLAYWRIGHT -> "& npx playwright test @Args"
+            Tool.K6 -> "\$k6 = if (\$env:K6_BINARY) { \$env:K6_BINARY } else { 'k6' }\n& \$k6 run @ToolArgs"
+            Tool.PLAYWRIGHT -> "& npx playwright test @ToolArgs"
         }
         return """
             # Lance ${tool.description} avec la configuration de config\proxy.env (généré par neoload-to-k6).
             # Usage : .\run.ps1 [-EnvFile config\autre.env] ${tool.example}
             # Mot de passe du proxy : variable PROXY_PASSWORD, sinon demandé si PROXY_USER est renseigné.
-            param(
-              [string]${'$'}EnvFile = "config/proxy.env",
-              [Parameter(ValueFromRemainingArguments = ${'$'}true)][string[]]${'$'}Args
-            )
+            # No param() block: PowerShell would bind the arguments meant for the tool (a script path, --env/-e taken
+            # as an abbreviation of -EnvFile). Only a leading "-EnvFile <file>" is read here, the rest goes to the tool.
+            ${'$'}EnvFile = "config/proxy.env"
+            ${'$'}ToolArgs = @(${'$'}args)
+            if (${'$'}ToolArgs.Count -ge 2 -and ${'$'}ToolArgs[0] -eq '-EnvFile') { ${'$'}EnvFile = ${'$'}ToolArgs[1]; ${'$'}ToolArgs = @(${'$'}ToolArgs | Select-Object -Skip 2) }
             Set-Location ${'$'}PSScriptRoot
             ${'$'}vars = @{}
             if (Test-Path ${'$'}EnvFile) {
@@ -105,7 +109,12 @@ object Launchers {
               ${'$'}env:HTTP_PROXY = ${'$'}proxy; ${'$'}env:HTTPS_PROXY = ${'$'}proxy; ${'$'}env:http_proxy = ${'$'}proxy; ${'$'}env:https_proxy = ${'$'}proxy
               Write-Host "Proxy : ${'$'}url" -ForegroundColor DarkGray
             }
-            if (${'$'}vars['NO_PROXY']) { ${'$'}env:NO_PROXY = ${'$'}vars['NO_PROXY']; ${'$'}env:no_proxy = ${'$'}vars['NO_PROXY'] }
+            # Without PROXY_URL, the proxy of the environment (if any) stays: its exclusions (NO_PROXY) stay too
+            ${'$'}noProxy = ${'$'}vars['NO_PROXY']
+            if (-not ${'$'}url -and ${'$'}env:NO_PROXY) {
+              ${'$'}noProxy = ((@(${'$'}noProxy -split ',') + @(${'$'}env:NO_PROXY -split ',')) | ForEach-Object { ${'$'}_.Trim() } | Where-Object { ${'$'}_ } | Select-Object -Unique) -join ','
+            }
+            if (${'$'}noProxy) { ${'$'}env:NO_PROXY = ${'$'}noProxy; ${'$'}env:no_proxy = ${'$'}noProxy }
             if (${'$'}vars['K6_INSECURE_SKIP_TLS_VERIFY'] -eq 'true') { ${'$'}env:K6_INSECURE_SKIP_TLS_VERIFY = 'true' }
             @@RUN@@
             exit ${'$'}LASTEXITCODE

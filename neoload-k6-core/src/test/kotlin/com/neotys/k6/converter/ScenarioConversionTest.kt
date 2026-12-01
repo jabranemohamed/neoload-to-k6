@@ -160,10 +160,10 @@ class ScenarioConversionTest {
         // by iteration
         assertThat(js).contains("executor: 'per-vu-iterations'")
         assertThat(js).contains("iterations: 50,")
-        // exec functions: weighted choice for the mixed population
+        // exec functions: one User Path per virtual user for the mixed population (like NeoLoad)
         assertThat(js).contains("export function popMixte() {")
-        assertThat(js).contains("if (r < 70) return path_parcoursA.default();")
-        assertThat(js).contains("return path_parcoursB.default();")
+        assertThat(js).contains("const mix_popMixte = [[70, path_parcoursA], [30, path_parcoursB]];")
+        assertThat(js).contains("return up_popMixte.default();")
         // Init runs per VU inside each path's default function: no global setup(), End in teardown()
         assertThat(js).doesNotContain("export function setup()")
         assertThat(js).contains("export function teardown() {")

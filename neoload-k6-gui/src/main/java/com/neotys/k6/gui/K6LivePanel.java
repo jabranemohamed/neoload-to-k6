@@ -890,7 +890,11 @@ class K6LivePanel extends JPanel {
         if (lp == null || projectDir == null) return;
         List<String> paths = new ArrayList<>();
         for (int i = 0; i < pathCombo.getItemCount(); i++) paths.add(pathCombo.getItemAt(i));
-        if (validationDialog != null) validationDialog.dispose();
+        if (validationDialog != null && validationDialog.isDisplayable()) {
+            // never kill a verification in progress (k6 sends real requests): bring its window to the front
+            if (validationDialog.isRunning()) { validationDialog.toFront(); return; }
+            validationDialog.dispose();
+        }
         validationDialog = new K6CheckUserPathDialog(SwingUtilities.getWindowAncestor(this), checkHost(), paths, selectedUserPath());
         validationDialog.setVisible(true);
     }

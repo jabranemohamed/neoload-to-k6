@@ -216,6 +216,13 @@ object VariableCheck {
                 line = find("function random_$id(")
                 k6Code = block(line)
             }
+            is PasswordVariable -> {
+                kind = "Variable mot de passe"
+                expr = "Valeur chiffrée dans NeoLoad (non exportée) : variable d'environnement ${v.envName} au lancement"
+                k6Name = "password_$id"
+                line = find("const password_$id =")
+                k6Code = block(line)
+            }
             is JavaScriptVariable -> {
                 val isDate = v.description?.startsWith("Date variable") == true
                 kind = if (isDate) "Variable date" else "Variable JavaScript"

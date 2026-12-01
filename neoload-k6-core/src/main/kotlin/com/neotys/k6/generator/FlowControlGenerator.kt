@@ -8,9 +8,16 @@ import com.neotys.k6.model.*
  */
 object FlowControlGenerator {
 
+    /** Check User Path K6 instrumentation line (see ValidationTrace), only in validation mode. */
+    private fun trace(builder: K6ScriptBuilder, context: GeneratorContext, call: String) {
+        if (context.validationTags) builder.line("$call ${ValidationTrace.MARK}")
+    }
+
     fun generateLoop(loop: Loop, builder: K6ScriptBuilder, context: GeneratorContext, stepGenerator: (Step, K6ScriptBuilder, GeneratorContext) -> Unit) {
+        val node = context.currentNode
         loop.name?.let { builder.comment("Loop: $it") }
         builder.block("for (let i = 0; i < ${loop.count}; i++)") {
+            trace(this, context, "nlTour($node, i);")
             for (step in loop.steps) {
                 stepGenerator(step, this, context)
             }
@@ -18,6 +25,7 @@ object FlowControlGenerator {
     }
 
     fun generateWhile(whileLoop: WhileLoop, builder: K6ScriptBuilder, context: GeneratorContext, stepGenerator: (Step, K6ScriptBuilder, GeneratorContext) -> Unit) {
+        val node = context.currentNode
         whileLoop.name?.let { builder.comment("While: $it") }
         val condition = convertConditions(whileLoop.conditions, whileLoop.match, context)
         val maxIter = whileLoop.maxIterations
@@ -28,6 +36,7 @@ object FlowControlGenerator {
         builder.line("let $counterVar = 0;")
         builder.block("while (($condition) && $counterVar < $maxIter)") {
             line("$counterVar++;")
+            trace(this, context, "nlTour($node, $counterVar - 1);")
             for (step in whileLoop.steps) {
                 stepGenerator(step, this, context)
             }
@@ -36,10 +45,12 @@ object FlowControlGenerator {
     }
 
     fun generateIf(ifThenElse: IfThenElse, builder: K6ScriptBuilder, context: GeneratorContext, stepGenerator: (Step, K6ScriptBuilder, GeneratorContext) -> Unit) {
+        val node = context.currentNode
         ifThenElse.name?.let { builder.comment("Condition: $it") }
         val condition = convertConditions(ifThenElse.conditions, ifThenElse.match, context)
 
         builder.block("if ($condition)") {
+            trace(this, context, "nlBr($node, \"then\");")
             for (step in ifThenElse.then.steps) {
                 stepGenerator(step, this, context)
             }
@@ -47,6 +58,7 @@ object FlowControlGenerator {
         ifThenElse.elseContainer?.let { elseContainer ->
             if (elseContainer.steps.isNotEmpty()) {
                 builder.openBlock(" else")
+                trace(builder, context, "nlBr($node, \"else\");")
                 for (step in elseContainer.steps) {
                     stepGenerator(step, builder, context)
                 }
@@ -67,18 +79,21 @@ object FlowControlGenerator {
         step.steps.forEachIndexed { i, s -> if (i > 0) builder.emptyLine(); stepGenerator(s, builder, context) }
         builder.closeBlock()
         builder.openBlock("catch (e)")
+        trace(builder, context, "nlCatch(${context.currentNode}, e);")
         builder.line("console.error(`Try…Catch${step.name?.let { " " + it.replace("`", "'") } ?: ""}: \${e && e.message ? e.message : e} — catch steps played`);")
         step.catchSteps.forEach { s -> builder.emptyLine(); stepGenerator(s, builder, context) }
         builder.closeBlock()
     }
 
     fun generateSwitch(switchBlock: SwitchBlock, builder: K6ScriptBuilder, context: GeneratorContext, stepGenerator: (Step, K6ScriptBuilder, GeneratorContext) -> Unit) {
+        val node = context.currentNode
         switchBlock.name?.let { builder.comment("Switch: $it") }
         val value = resolveOperand(switchBlock.value, context)
 
         builder.block("switch ($value)") {
-            for (case in switchBlock.cases) {
+            for ((index, case) in switchBlock.cases.withIndex()) {
                 line("case '${escapeJs(case.value)}':")
+                trace(this, context, "nlBr($node, $index);")
                 for (step in case.steps) {
                     stepGenerator(step, this, context)
                 }
@@ -86,6 +101,7 @@ object FlowControlGenerator {
             }
             switchBlock.defaultCase?.let { defaultCase ->
                 line("default:")
+                trace(this, context, "nlBr($node, -1);")
                 for (step in defaultCase.steps) {
                     stepGenerator(step, this, context)
                 }

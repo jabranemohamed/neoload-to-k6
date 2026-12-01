@@ -15,6 +15,7 @@ object AssertionGenerator {
      * @param builder the code builder
      * @param context the generator context
      * @param requestName optional request name for check labels
+     * @return the (label, predicate of `r`) pairs written in the check() call (the Check User Path K6 reports each one)
      */
     fun generate(
         responseVar: String,
@@ -22,8 +23,8 @@ object AssertionGenerator {
         builder: K6ScriptBuilder,
         context: GeneratorContext,
         requestName: String? = null,
-    ) {
-        if (assertions.isEmpty()) return
+    ): List<Pair<String, String>> {
+        if (assertions.isEmpty()) return emptyList()
 
         context.imports.needCheck()
         builder.emptyLine()
@@ -37,7 +38,7 @@ object AssertionGenerator {
             }
         }
 
-        if (checks.isEmpty()) return
+        if (checks.isEmpty()) return emptyList()
 
         builder.openBlock("check($responseVar,")
         for ((index, check) in checks.withIndex()) {
@@ -45,7 +46,11 @@ object AssertionGenerator {
             builder.line("'${escapeJs(check.first)}': (r) => ${check.second}$comma")
         }
         builder.closeBlock(");")
+        return checks
     }
+
+    /** JS label of a check, as written in the check() call. */
+    fun jsLabel(label: String): String = "'${escapeJs(label)}'"
 
     private fun generateCheck(
         assertion: Assertion,
@@ -91,17 +96,21 @@ object AssertionGenerator {
                 val path = assertion.jsonpath!!
                 val k6Path = path.removePrefix("$.").removePrefix("$")
                 val label = assertion.name ?: "${prefix}json $path exists"
+                // r.json() throws on a body that is not JSON (error page, empty body): an exception in check() would
+                // stop the iteration, so the value is read once, protected, and missing means undefined
+                val v = "(() => { try { return r.json('${escapeJs(k6Path)}'); } catch (e) { return undefined; } })()"
                 val containsCheck = assertion.contains?.let { value ->
+                    val s = escapeJs(value)
                     if (assertion.not) {
-                        "r.json('$k6Path') !== '${escapeJs(value)}'"
+                        "((v) => v !== '$s')($v)"
                     } else {
-                        "r.json('$k6Path') === '${escapeJs(value)}' || JSON.stringify(r.json('$k6Path')).includes('${escapeJs(value)}')"
+                        "((v) => v === '$s' || (v !== undefined && JSON.stringify(v).includes('$s')))($v)"
                     }
                 }
                 val predicate = containsCheck ?: if (assertion.not) {
-                    "r.json('$k6Path') === undefined || r.json('$k6Path') === null"
+                    "((v) => v === undefined || v === null)($v)"
                 } else {
-                    "r.json('$k6Path') !== undefined && r.json('$k6Path') !== null"
+                    "((v) => v !== undefined && v !== null)($v)"
                 }
                 label to predicate
             }

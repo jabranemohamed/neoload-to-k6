@@ -392,7 +392,8 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
                défaut si l'extraction échoue. Imite le style d'extraction déjà présent dans le script.
             3. **Garde tous les appels `nlTrace(...)`** et, pour chaque variable extraite par une requête, ajoute-la dans le
                tableau de l'appel `nlTrace` de cette requête : `['NomVariable', 'cleCtx', 'valeur par défaut']`. C'est ce qui
-               permet au plugin de vérifier ton travail.
+               permet au plugin de vérifier ton travail. Garde le dernier argument `{ n: … }` de `nlTrace`, et ne modifie ni ne
+               déplace les lignes qui finissent par `// @nlv` (suivi des éléments par le plugin, retiré à l'enregistrement).
             4. Ne supprime aucune requête, ne change pas l'ordre, ne corrèle pas ce que le navigateur génère lui-même sans
                effet côté serveur (en-têtes `sentry-trace`, `baggage`, horodatages de télémétrie). Les cookies sont gérés par
                le cookie jar de k6 ; les requêtes de redirection NeoLoad suivent déjà le `Location` via `nlRedirectUrl`.
@@ -514,7 +515,12 @@ class ClaudeCorrelation(private val pipeline: ConversionPipeline = ConversionPip
         @JvmStatic
         fun cleanForExport(script: String): String {
             var s = script.replace(Regex("""(?s)// @nltrace:begin.*?// @nltrace:end\n?"""), "")
-            s = s.lines().filterNot { it.trim().startsWith("nlTrace(") }.joinToString("\n")
+            // trace calls and instrumentation lines of the Check User Path K6 (see ValidationTrace: "// @nlv")
+            s = s.lines().filterNot { val t = it.trim(); t.startsWith("nlTrace(") || t.endsWith(com.neotys.k6.generator.ValidationTrace.MARK) }
+                .joinToString("\n")
+            // SAP actions: nlSapTrace(id, 'SapX', 'objectId', 'params', () => call) → call (its helper was removed above)
+            s = s.replace(Regex("""nlSapTrace\(\d+, '(?:[^'\\]|\\.)*', '(?:[^'\\]|\\.)*', '(?:[^'\\]|\\.)*', \(\) => (.+)\)(;?)$""", RegexOption.MULTILINE), "$1$2")
+            if (s.contains("nlSapTrace(")) s += "\nfunction nlSapTrace(id, action, objectId, params, fn) { return fn(); }\n"
             return s.replace(Regex(""", nl_recorded: '\d*'"""), "")
         }
     }

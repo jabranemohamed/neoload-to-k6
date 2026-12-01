@@ -66,6 +66,27 @@ data class RandomNumberVariable(
     override val scope: VariableScope = VariableScope.GLOBAL,
 ) : Variable
 
+/**
+ * NeoLoad "Password" variable: its value is encrypted in the project and is never exported.
+ * The script reads it from the environment variable [envName] at run time (`--env` or the process
+ * environment) and stops with an explicit message when it is missing.
+ */
+data class PasswordVariable(
+    override val name: String,
+    override val description: String? = null,
+    override val changePolicy: ChangePolicy = ChangePolicy.EACH_ITERATION,
+    override val scope: VariableScope = VariableScope.GLOBAL,
+) : Variable {
+    val envName: String get() = envNameOf(name)
+
+    companion object {
+        fun envNameOf(name: String): String = name.uppercase().replace(Regex("[^A-Z0-9]"), "_")
+
+        /** Prefix of the error thrown by a script whose password variable is missing (read by the K6 tools). */
+        const val MISSING_MARKER = "NL_SECRET_MISSING:"
+    }
+}
+
 data class JavaScriptVariable(
     override val name: String,
     val script: String,

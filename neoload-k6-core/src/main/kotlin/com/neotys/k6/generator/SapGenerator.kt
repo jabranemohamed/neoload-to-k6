@@ -157,7 +157,10 @@ object SapGenerator {
         builder.closeBlock()
         builder.openBlock("function nlSapTrace(id, action, objectId, params, fn)")
         builder.line("const t0 = Date.now();")
-        builder.line("const t = { id: id, it: typeof __ITER === 'number' ? __ITER : -1, req: { method: 'SAP', url: action + (objectId ? ' ' + objectId : ''), headers: {}, body: params }, vars: [] };")
+        // node = the element begun just before (nlB), iteration -1 in the End like the requests (nlIt)
+        builder.line("const f = typeof nlTop === 'function' ? nlTop() : undefined; if (f) f.traced = true;")
+        builder.line("const t = { ev: 'sap', id: id, n: f ? f.n : undefined, it: typeof nlIt === 'function' ? nlIt() : typeof __ITER === 'number' ? __ITER : -1, req: { method: 'SAP', url: action + (objectId ? ' ' + objectId : ''), headers: {}, body: params }, vars: [] };")
+        builder.line("const k = typeof nlKey === 'function' ? nlKey() : ''; if (k) t.k = k;")
         builder.openBlock("try")
         builder.line("const r = fn();")
         builder.line("const text = r && typeof r.text === 'string' ? (r.type ? r.type + ' : ' : '') + r.text : (typeof r === 'boolean' ? String(r) : '');")
@@ -171,7 +174,7 @@ object SapGenerator {
         builder.closeBlock()
         builder.openBlock("finally")
         builder.line("t.at = Date.now();")
-        builder.line("console.log('@@NLTRACE@@' + JSON.stringify(t));")
+        builder.line("console.log(\"@@NLTRACE@@\" + JSON.stringify(t));")
         builder.closeBlock()
         builder.closeBlock()
         builder.comment("@nltrace:end")
@@ -191,6 +194,8 @@ object SapGenerator {
     fun generate(step: SapStep, builder: K6ScriptBuilder, context: GeneratorContext) {
         val method = METHODS[step.action]
         if (method == null) {
+            // the rank is consumed anyway: the ids of the next SAP actions stay those of the i-th "sap" node
+            if (context.validationTags) context.nameCounters.merge("sapTrace", 1, Int::plus)
             builder.comment("WARNING: SAP action '${step.action}' unknown to xk6-sapgui — not converted")
             context.issues.add(ConversionIssue(IssueLevel.WARNING, "Action SAP « ${step.name} » (Sap${step.action}) inconnue : non convertie", "sap", step.name))
             return
