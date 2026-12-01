@@ -731,13 +731,14 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 | While | `while (condition)` + compteur de sécurité |
 | If/Then/Else | `if/else` |
 | Switch | `switch/case` |
-| GoToNext | `return;` |
+| GoToNext (`gotonext-action`) | `throw NL_GOTO_NEXT;` attrapé par `default` (un `return` ne sortait que du `group()` de la transaction) : la suite de l'itération n'est pas jouée, le pacing et l'End (dernière itération) le sont. Dans l'Init : la suite de l'Init est sautée, les Actions sont jouées ; dans l'End : la suite de l'End est sautée |
+| Stop Virtual User (`stopvu-action`) | `__nlVuStopped = true; throw NL_STOP_VU;` : l'End est joué une fois (même dans l'Init, sans Actions), puis `default` ne joue plus rien (`nlVuIdle()` : itérations vides, une par seconde dans un test à la durée, k6 ne sait pas arrêter un seul VU). `startNewVu="true"` : `NL_NEW_VU`, l'End puis l'Init sont rejoués à l'itération suivante (nouveau VU, mais avec les cookies du VU k6) |
 | Fork (parallèle) | Séquentiel (K6 n'a pas de threads) |
-| Try…Catch (`try-action`) | `try { … } catch (e) { console.error(…); <étapes du catch> }` : le catch est joué quand une étape lève une exception (action SAP, Kafka, SQL, JS) ; un statut HTTP en erreur ne lève pas d'exception en k6 |
+| Try…Catch (`try-action`) | `try { … } catch (e) { console.error(…); <étapes du catch> }` : le catch est joué quand une étape lève une exception (action SAP, Kafka, SQL, JS : le script JS et `sqlExec` / `sqlQuery` relancent leur erreur quand ils sont dans un Try, `GeneratorContext.tryDepth`) ; un statut HTTP en erreur ne lève pas d'exception en k6 ; GoToNext / Stop VU traversent le catch (`if (nlFlow(e)) throw e;`) |
 | Actions SAP GUI (`SapConnect`, `SapSetText`, `SapPress`, `SapClick`…) | `sap = sapgui.connect(SAP_CONNECTION)` puis `sap.setText/press/click/focus/select/doubleClick/read/close(id, …)` (`k6/x/sapgui`, extension `xk6-sapgui/`) ; valeurs chiffrées → `SAP_PASSWORD` / `SAP_<CHAMP>` |
 | Kafka (KafkaSendAction) | Code exécutable `xk6-kafka` v2.1.0 : `Producer` + `produce()` (import `k6/x/kafka`), `sasl`/`tls` depuis `security.protocol`/`sasl.mechanism`/`sasl.jaas.config`, `SchemaRegistry` + `SCHEMA_TYPE_AVRO` si `value.serializer` est Avro, `headers`, `acks`, `compression.type` |
 | SQL Connection (action avancée) | `const db_<conn> = sql.open(driver_<id>, DB_<CONN>_DSN)` au scope module (`k6/x/sql` + `k6/x/sql/driver/<id>`), DSN dérivée de l'URL JDBC, identifiants via `__ENV.DB_<CONN>_USER/_PASSWORD` |
-| SQL (UPDATE / QUERY) | `sqlExec(db, name, statement)` / `const rowsN = sqlQuery(...)` (wrappers chronométrés → métriques `sql_duration`, `sql_errors`) ; `variableName` → `sqlVariables(ctx, name, rows)` qui expose `${name}`, `${name_col}`, `${name_col_N}`, `${name_col_count}` comme NeoLoad |
+| SQL (UPDATE / QUERY) | `sqlExec(db, name, statement)` / `const rowsN = sqlQuery(...)` (wrappers chronométrés → métriques `sql_duration`, `sql_errors` ; une erreur est journalisée et avalée, sauf dans un Try…Catch NeoLoad : `sqlExec(…, true)` la relance) ; `variableName` → `sqlVariables(ctx, name, rows)` qui expose `${name}`, `${name_col}`, `${name_col_N}`, `${name_col_count}` comme NeoLoad |
 | SQL Disconnection | `db_<conn>.close()` dans `teardown()` |
 | WebSocket channel (`websocket-channel-action`) | `nlWsOpen(uid, nom, nlWsUrl(BASE_URL + chemin), { jar: http.cookieJar(), headers })` (`k6/websockets`) : en-têtes de la poignée de main enregistrés sauf `Cookie`/`Host`/`Connection`/`Upgrade`/`Sec-WebSocket-*` (cookies de la session HTTP via le cookie jar) |
 | WebSocket message (`websocket-action`) | `nlWsSend(uidCanal, corps)` (texte, variables résolues) ; messages mis en file jusqu'à l'ouverture du canal ; `nlWsCloseAll()` en fin d'itération et de `teardown()` ; un canal de l'Init est rouvert à l'itération suivante |
@@ -933,6 +934,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
 # 109 tests couvrent : Check User Path K6 en temps réel (CheckTimelineTest : lecture de la console, chronologie, non-joués, différence ; CheckUserPathLiveTest : instrumentation, export propre, événements reçus pendant un vrai run k6, Arrêter), proxy (config/proxy.env, lanceurs, lecture des proxys NeoLoad, vrai k6 via un mini proxy authentifié), conditions (littéral / nom de variable nu), parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
 # Gherkin (feature française : Contexte, Plan du scénario, formulaires, redirections, télémétrie, Exemples, source map),
 # connexion SSO SAML (formulaire postType 1 rejoué depuis ses paramètres, entités HTML numériques, en-tête Cookie variabilisé, redirection par refererUid ; vrai k6 + serveur local),
+# GoToNext / Stop VU / nouveau VU et catch des Try après une erreur JS ou SQL (FlowJumpTest : vrai k6 + serveur local, xk6-sql remplacé par un faux module, chronologie du Check User Path K6),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
 # comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel), WebSocket (serveur WS local + vrai k6)
 # SapGeneratorTest rejoue un script SAP en simulation et fait un Check User Path K6 SAP si K6_SAPGUI=<k6 construit avec xk6-sapgui>
@@ -1133,6 +1135,12 @@ ses nœuds requête rendent `[name=…;path=…;uid=…]` par `convertValueToTex
   correspondance (`start.nodes` ≠ nombre de nœuds : la fenêtre le signale).
 - **Init par VU** : l'Init est `nlInit()`, appelé par `default` au premier tour (même cookie jar et mêmes variables que
   les Actions) ; ne pas revenir à `setup()`, qui tourne une seule fois dans un cookie jar séparé et perd la session.
+- **Sauts GoToNext / Stop VU** (`FlowJump`, `JavaScriptStep.flow`) : jamais un `return` (il ne quitte que le rappel du
+  `group()` de la transaction) mais un `throw` des sentinelles `NL_GOTO_NEXT` / `NL_STOP_VU` / `NL_NEW_VU`, avalées par
+  le `catch` de l'Init, des Actions et de l'End (`nlFlow`), relancées par tout autre `catch` qu'elles traversent (Try…Catch
+  NeoLoad ; un futur `catch` généré doit faire de même). Check User Path K6 : l'élément est fermé `stop` avant le saut,
+  les conteneurs quittés par `nlJump` (`stop`, jamais une exception), un Stop VU émet l'événement `vu` (`CheckTimeline` :
+  les itérations suivantes non jouées sont normales).
 - **Appelants Java** de classes Kotlin : `ConversionConfig` a `@JvmOverloads` ; ajouter les nouveaux paramètres **à la
   fin** avec une valeur par défaut. Les fonctions Kotlin à paramètres par défaut appelées depuis Java (`K6Validator.validate`)
   reçoivent tous leurs arguments.

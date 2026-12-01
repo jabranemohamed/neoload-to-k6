@@ -69,16 +69,23 @@ object FlowControlGenerator {
 
     /**
      * NeoLoad Try…Catch → try { } catch (e) { }. NeoLoad jumps to the catch steps when a try step is in
-     * error; in k6 that means an exception (SAP, Kafka, SQL calls, JavaScript): an HTTP status in error
-     * does not throw, as with `http.get`.
+     * error; in k6 that means an exception (SAP, Kafka, SQL calls, JavaScript: the last two are thrown again by
+     * their own catch while [GeneratorContext.tryDepth] > 0): an HTTP status in error does not throw, as with
+     * `http.get`. A GoToNext / Stop Virtual User is not an error: it goes through the catch.
      */
     fun generateTry(step: TryStep, builder: K6ScriptBuilder, context: GeneratorContext, stepGenerator: (Step, K6ScriptBuilder, GeneratorContext) -> Unit) {
         builder.comment("NeoLoad Try…Catch${step.name?.let { " '$it'" } ?: ""}" +
             (if (step.catchAssertions) " (errors and failed assertions)" else " (errors)"))
         builder.openBlock("try")
-        step.steps.forEachIndexed { i, s -> if (i > 0) builder.emptyLine(); stepGenerator(s, builder, context) }
+        context.tryDepth++
+        try {
+            step.steps.forEachIndexed { i, s -> if (i > 0) builder.emptyLine(); stepGenerator(s, builder, context) }
+        } finally {
+            context.tryDepth--
+        }
         builder.closeBlock()
         builder.openBlock("catch (e)")
+        if (flowJumps(step.steps).isNotEmpty()) builder.line("if (nlFlow(e)) throw e; // NeoLoad GoToNext / Stop Virtual User: not an error, the catch steps are not played")
         trace(builder, context, "nlCatch(${context.currentNode}, e);")
         builder.line("console.error(`Try…Catch${step.name?.let { " " + it.replace("`", "'") } ?: ""}: \${e && e.message ? e.message : e} — catch steps played`);")
         step.catchSteps.forEach { s -> builder.emptyLine(); stepGenerator(s, builder, context) }

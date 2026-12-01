@@ -44,7 +44,26 @@ data class JavaScriptStep(
     val definedVariables: List<String> = emptyList(),
     /** Script as written in NeoLoad, before conversion (null when unknown). */
     val originalScript: String? = null,
+    /** NeoLoad GoToNext / Stop Virtual User action (not a script): generated as a jump by K6Generator. */
+    val flow: FlowJump? = null,
 ) : Step
+
+/**
+ * NeoLoad actions that leave the iteration: « Go To Next Iteration » and « Stop Virtual User » (with or without
+ * « start a new virtual user »). In k6 they are thrown up to the iteration (`throw NL_GOTO_NEXT`), since a `return`
+ * would only leave the `group()` callback of the enclosing transaction.
+ */
+enum class FlowJump {
+    /** The rest of the iteration is skipped, the next iteration starts (End only after the last one). */
+    GOTO_NEXT,
+    /** The End is played, then the virtual user plays nothing more. */
+    STOP_VU,
+    /** The End is played, then the virtual user starts again as a new one (its Init is played again). */
+    NEW_VU,
+}
+
+/** NeoLoad GoToNext / Stop Virtual User steps of [steps], nested containers included. */
+fun flowJumps(steps: List<Step>): List<FlowJump> = flattenSteps(steps).mapNotNull { (it as? JavaScriptStep)?.flow }.toList()
 
 /**
  * A Kafka message publication (NeoLoad KafkaSendAction) — generated as xk6-kafka v2 code.

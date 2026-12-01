@@ -27,7 +27,7 @@ class CheckTimeline(tops: List<SourceNode>, compareRecorded: Boolean, private va
 
     /** Why an element of the tree was not played (see [notPlayed]). */
     enum class NotPlayed {
-        /** Branch not taken, loop without round, `return` (GoToNext), Try without exception: normal. */
+        /** Branch not taken, loop without round, after a GoToNext / Stop VU, Try without exception: normal. */
         NEUTRAL,
         /** Not reached because an exception, the time limit or a k6 error stopped the iteration: an error. */
         INTERRUPTED,
@@ -146,6 +146,8 @@ class CheckTimeline(tops: List<SourceNode>, compareRecorded: Boolean, private va
     private val iterationsSeen = LinkedHashSet<Int>()
     private val exceptions = ArrayList<String>()
     private var sawElementEvents = false
+    /** Iteration of a NeoLoad Stop Virtual User: the virtual user plays nothing more after it (End excepted). */
+    private var vuStoppedAt: Int? = null
     private var finished = false
     private var stopped = false
     private var failedRun = false
@@ -267,6 +269,8 @@ class CheckTimeline(tops: List<SourceNode>, compareRecorded: Boolean, private va
                 if (e.waitMs > 0) iterationWait[e.iteration] = e.waitMs
                 if (e.abort != null) iterationAbort[e.iteration] = e.abort
             }
+            // NeoLoad Stop Virtual User (End: iteration -1, nothing follows it)
+            "vu" -> if (e.status == "stop" && e.iteration >= 0) vuStoppedAt = minOf(vuStoppedAt ?: e.iteration, e.iteration)
         }
         return Delta(added, changed)
     }
@@ -421,6 +425,9 @@ class CheckTimeline(tops: List<SourceNode>, compareRecorded: Boolean, private va
         if (linesOf(node, iteration).isNotEmpty()) return null
         // the script played does not match the tree, or an older script without element events: nothing can be told
         if (!mappingOk || !sawElementEvents) return NotPlayed.NEUTRAL
+        // the iterations after a Stop Virtual User are not played, normally
+        val stoppedAt = vuStoppedAt
+        if (stoppedAt != null && iteration > stoppedAt) return NotPlayed.NEUTRAL
         var src = sourceOf(node) ?: return NotPlayed.NEUTRAL
         // an exception caught by a Try (its catch was played): the rest of its body is not played, as in NeoLoad
         // (the element in error is already red), whatever transactions are in between
@@ -432,7 +439,7 @@ class CheckTimeline(tops: List<SourceNode>, compareRecorded: Boolean, private va
             val pls = linesOf(pid, iteration)
             if (pls.isNotEmpty()) {
                 val last = pls.last()
-                // a `return` (GoToNext / StopVU) in a previous sibling closed it with "stop": the rest is not played, normally
+                // a GoToNext / Stop VU (closed "stop", like the containers it left) in a previous sibling: the rest is not played, normally
                 val returned = last.children.any { it.endStatus == "stop" && !it.stoppedByUser }
                 return when {
                     last.stoppedByUser || (stopped && last.state == State.STOPPED) -> NotPlayed.STOPPED
@@ -450,7 +457,8 @@ class CheckTimeline(tops: List<SourceNode>, compareRecorded: Boolean, private va
             src = parent
         }
         // the section itself (Init, Actions of this iteration, End) was not played: never normal, every section is
-        // played in a run that goes to its end
+        // played in a run that goes to its end, except the Actions after a Stop Virtual User played in the Init
+        if (stoppedAt != null && iteration >= stoppedAt) return NotPlayed.NEUTRAL
         return if (stopped) NotPlayed.STOPPED else NotPlayed.INTERRUPTED
     }
 

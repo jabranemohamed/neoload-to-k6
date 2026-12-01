@@ -597,13 +597,17 @@ class NeoLoadXmlParser {
             "try-action" ->
                 parseTryAction(el, uidIndex, ctx)
 
+            // GoToNext / Stop Virtual User: jumps out of the iteration (K6Generator throws them up to it, see FlowJump);
+            // `script` is what the other generators (Playwright) still play
             "gotonext-action" -> {
-                // GoToNext = skip to next iteration. In K6 this is just a return.
-                JavaScriptStep(name = "GoToNextIteration", script = "return; // GoToNext: skip to next iteration")
+                JavaScriptStep(name = el.getAttribute("name").ifBlank { "GoToNextIteration" },
+                    script = "return; // GoToNext: skip to next iteration", flow = FlowJump.GOTO_NEXT)
             }
 
             "stopvu-action" -> {
-                JavaScriptStep(name = "StopVU", script = "return; // StopVU: stop virtual user execution")
+                JavaScriptStep(name = el.getAttribute("name").ifBlank { "StopVU" },
+                    script = "return; // StopVU: stop virtual user execution",
+                    flow = if (el.getAttribute("startNewVu").equals("true", ignoreCase = true)) FlowJump.NEW_VU else FlowJump.STOP_VU)
             }
 
             "custom-action" -> {

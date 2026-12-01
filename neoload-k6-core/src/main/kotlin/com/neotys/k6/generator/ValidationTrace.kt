@@ -41,9 +41,11 @@ object ValidationTrace {
     /**
      * `nlE(n…);` closing the element (non-converted elements are closed as skipped). Literals of the instrumentation
      * lines are double-quoted: the [ScriptOptimizer] only turns repeated single-quoted literals into constants, which
-     * would stay in the script after cleanForExport removes these lines.
+     * would stay in the script after cleanForExport removes these lines. Null for a GoToNext / Stop Virtual User:
+     * K6Generator closes it before the jump.
      */
-    fun endCall(step: Step, node: Int): String = when {
+    fun endCall(step: Step, node: Int): String? = when {
+        step is JavaScriptStep && step.flow != null -> null
         step is CustomActionStep && !WebSocketGenerator.isWebSocket(step) -> "nlE($node, \"skip\", \"non converti en k6\");"
         step is SapStep && SapGenerator.METHODS[step.action] == null -> "nlE($node, \"skip\", \"action SAP inconnue de xk6-sapgui : non convertie\");"
         step is SqlConnectionStep -> "nlE($node, \"ok\", \"connexion ouverte au chargement du script\");"
@@ -116,7 +118,9 @@ object ValidationTrace {
         // the exception caught here must not erase the memory of an exception still in flight (End played in a finally)
         builder.line("function nlCatch(n, e) { const p = __nlLastErr; nlX(e, n, true); __nlLastErr = p; nlBr(n, 'catch'); }")
         builder.line("function nlIter() { if (!__nlStarted) { __nlStarted = true; nlEmit({ ev: 'start', v: 2, up: NL_UP, nodes: NL_NODES }); } __nlStack = []; __nlAbort = null; __nlWaitTotal = 0; __nlLastErr = undefined; nlEmit({ ev: 'iter' }); }")
-        builder.line("function nlAbort(e) { nlX(e); __nlAbort = nlMsg(e); }")
+        // GoToNext / Stop Virtual User (`{ nl: … }`, see K6Generator): not an exception, the elements left are stopped
+        builder.line("function nlJump(n, e) { const i = nlIdx(n); if (i >= 0) nlPopTo(i, 'stop', e && e.nl === 'goto' ? 'interrompu par GoToNext' : 'interrompu par Stop VU'); }")
+        builder.line("function nlAbort(e) { if (e && e.nl) { nlJump(${NODE_ACTIONS}, e); return false; } nlX(e); __nlAbort = nlMsg(e); return true; }")
         builder.line("function nlIterEnd() { nlPopTo(-1, 'stop', 'itération terminée (return)'); nlEmit({ ev: 'fin', w: __nlWaitTotal, abort: __nlAbort || undefined }); }")
         builder.openBlock("function nlTrace(id, res, ctx, vars, skipped, rec, o)")
         builder.line("const cut = (s) => { s = s == null ? '' : String(s); return s.length > NL_BODY_LIMIT ? s.slice(0, NL_BODY_LIMIT) : s; };")

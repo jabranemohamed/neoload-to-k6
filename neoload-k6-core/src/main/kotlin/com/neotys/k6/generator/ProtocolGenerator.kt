@@ -80,6 +80,11 @@ data class GeneratorContext(
     var nodeIndex: Int = 0,
     /** Node id of the step being generated (-1 outside any step), read by the generators of nested elements. */
     var currentNode: Int = -1,
+    /**
+     * Number of NeoLoad Try…Catch whose try steps are being generated: an error that k6 code swallows (JavaScript
+     * step, SQL statement) is thrown again there, so that the catch steps are played like in NeoLoad.
+     */
+    var tryDepth: Int = 0,
 )
 
 /**

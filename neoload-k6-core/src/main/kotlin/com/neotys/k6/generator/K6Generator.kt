@@ -118,6 +118,14 @@ class K6Generator {
             body.line("export const options = { noCookiesReset: true };")
         }
 
+        // NeoLoad GoToNext / Stop Virtual User: thrown up to the iteration (see FlowJump)
+        val initJumps = flowJumps(userPath.init?.steps ?: emptyList())
+        val actionJumps = flowJumps(userPath.actions.steps)
+        val endJumps = flowJumps(userPath.end?.steps ?: emptyList())
+        val allJumps = initJumps + actionJumps + endJumps
+        val stopVu = FlowJump.STOP_VU in allJumps
+        if (allJumps.isNotEmpty()) generateFlowJumpHelpers(body)
+
         // NeoLoad Init: played by each virtual user before its first iteration, with the same
         // cookies and variables as the Actions (k6 setup() runs once, in its own cookie jar)
         val hasInit = userPath.init?.steps?.isNotEmpty() == true
@@ -128,14 +136,24 @@ class K6Generator {
             body.line("let __nlInit = null;")
             body.openBlock("function nlInit()")
             body.line("let ctx = {};")
-            if (context.validationTags) {
-                // closed in a finally like the End: a `return` (GoToNext) or an exception in the Init still closes it
-                body.line("nlB(${ValidationTrace.NODE_INIT}); ${ValidationTrace.MARK}")
-                body.line("try { ${ValidationTrace.MARK}")
-            }
-            generateSteps(userPath.init!!.steps, body, context)
-            if (context.validationTags) {
-                body.line("} catch (__nlErr) { nlX(__nlErr, ${ValidationTrace.NODE_INIT}); throw __nlErr; } finally { nlE(${ValidationTrace.NODE_INIT}); } ${ValidationTrace.MARK}")
+            if (initJumps.isNotEmpty()) {
+                // GoToNext / Stop Virtual User end the Init here (variables set so far kept); closed in a finally like the End
+                if (context.validationTags) body.line("nlB(${ValidationTrace.NODE_INIT}); ${ValidationTrace.MARK}")
+                body.openBlock("try")
+                generateSteps(userPath.init!!.steps, body, context)
+                generateJumpCatch(body, context, ValidationTrace.NODE_INIT, "in the Init: the rest of the Init is skipped")
+                body.closeBlock()
+                if (context.validationTags) body.line("finally { nlE(${ValidationTrace.NODE_INIT}); } ${ValidationTrace.MARK}")
+            } else {
+                if (context.validationTags) {
+                    // closed in a finally like the End: an exception in the Init still closes it
+                    body.line("nlB(${ValidationTrace.NODE_INIT}); ${ValidationTrace.MARK}")
+                    body.line("try { ${ValidationTrace.MARK}")
+                }
+                generateSteps(userPath.init!!.steps, body, context)
+                if (context.validationTags) {
+                    body.line("} catch (__nlErr) { nlX(__nlErr, ${ValidationTrace.NODE_INIT}); throw __nlErr; } finally { nlE(${ValidationTrace.NODE_INIT}); } ${ValidationTrace.MARK}")
+                }
             }
             body.line("return ctx;")
             body.closeBlock()
@@ -146,11 +164,18 @@ class K6Generator {
         body.emptyLine()
         beginMarker(body, context, "actions", "Actions")
         body.openBlock("export default function ()")
-        // Check User Path K6: the iteration is wrapped to report the exception that stops it (rethrown: k6 unchanged)
         val mark = ValidationTrace.MARK
+        // k6 cannot stop a single virtual user: after a NeoLoad Stop Virtual User, its next iterations are empty
+        if (stopVu) body.line("if (__nlVuStopped) { nlVuIdle(); return; } // NeoLoad Stop Virtual User: this virtual user plays nothing more")
+        // Check User Path K6: the iteration is wrapped to report the exception that stops it (rethrown: k6 unchanged)
         if (context.validationTags) {
             body.line("try { $mark")
             body.line("nlIter(); $mark")
+        }
+        // Stop Virtual User « start a new virtual user »: the next iteration is the first one of a new virtual user
+        if (FlowJump.NEW_VU in allJumps) {
+            body.line("if (__nlNewVu) { __nlNewVu = false;${if (hasInit) " __nlInit = null;" else ""} } // NeoLoad Stop Virtual User, new virtual user" +
+                (if (hasInit) ": its Init is played again (with the cookies of this k6 virtual user)" else ""))
         }
 
         // Cookie jar management based on session policy (a new browser for every iteration)
@@ -159,18 +184,23 @@ class K6Generator {
             if (hasInit) body.line("if (__nlInit !== null) http.cookieJar().clear(); // Session reset ON (Init cookies kept on the first iteration)")
             else body.line("http.cookieJar().clear(); // Session reset ON")
         }
+        val endSteps = userPath.end?.steps ?: emptyList()
         if (hasInit) {
             body.line("if (__nlInit === null) __nlInit = nlInit();")
             body.line("let ctx = Object.assign({}, __nlInit);")
+            // Stop Virtual User played in the Init: no Actions, the End is played
+            if (initJumps.any { it != FlowJump.GOTO_NEXT }) {
+                body.line("if (__nlVuStopped || __nlNewVu) { ${if (endSteps.isNotEmpty()) "nlEnd(ctx); " else ""}return; } " +
+                    "// NeoLoad Stop Virtual User in the Init: no Actions" + (if (endSteps.isNotEmpty()) ", the End is played" else ""))
+            }
         } else {
             body.line("let ctx = {};")
         }
 
         // End of the iteration: NeoLoad End played by the virtual user after its last iteration (same session and
         // variables) when k6 knows that iteration, then the pacing of the Actions container
-        val endSteps = userPath.end?.steps ?: emptyList()
         val pacing = userPath.actions.pacing
-        val wrapIteration = endSteps.isNotEmpty() || pacing != null
+        val wrapIteration = endSteps.isNotEmpty() || pacing != null || actionJumps.isNotEmpty()
         if (pacing != null) body.line("const __nlIterationStart = Date.now();")
         if (context.validationTags) body.line("nlB(${ValidationTrace.NODE_ACTIONS}); $mark")
         if (wrapIteration) body.openBlock("try")
@@ -179,22 +209,31 @@ class K6Generator {
         if (usesWebSocket) body.line("nlWsCloseAll(); // WebSocket channels: queued messages sent, then closed (end of the iteration)")
 
         if (wrapIteration) {
-            // the exception is reported before the finally block closes the Actions
-            if (context.validationTags) body.line("} catch (__nlErr) { nlX(__nlErr, ${ValidationTrace.NODE_ACTIONS}); throw __nlErr; $mark")
-            body.nextBlock("finally")
-            if (context.validationTags) body.line("nlE(${ValidationTrace.NODE_ACTIONS}); $mark")
+            if (actionJumps.isNotEmpty()) {
+                generateJumpCatch(body, context, ValidationTrace.NODE_ACTIONS, "in the Actions: the rest of the iteration is skipped")
+            } else if (context.validationTags) {
+                // the exception is reported before the finally block closes the Actions
+                body.line("} catch (__nlErr) { nlX(__nlErr, ${ValidationTrace.NODE_ACTIONS}); throw __nlErr; $mark")
+            }
             val paced = pacing?.let {
                 imports.needSleep()
                 val bounds = if (it.isRandom) "${jsNumber(it.minSeconds)}, ${jsNumber(it.maxSeconds)}" else jsNumber(it.minSeconds)
                 "nlPacing(__nlIterationStart, $bounds); // NeoLoad pacing of the Actions" +
                     (if (it.isRandom) " (random)" else "") + ": the iteration lasts at least that long"
             }
-            if (endSteps.isNotEmpty()) {
-                imports.needExecution()
-                body.line("if (nlIsLastIteration()) nlEnd(ctx); // NeoLoad End: once per virtual user, after its last iteration")
-                if (paced != null) body.line("else $paced")
-            } else if (paced != null) {
-                body.line(paced)
+            // Stop Virtual User in the Actions: the End is played now, and no pacing
+            val stopInActions = actionJumps.any { it != FlowJump.GOTO_NEXT }
+            if (context.validationTags || endSteps.isNotEmpty() || paced != null) {
+                body.nextBlock("finally")
+                if (context.validationTags) body.line("nlE(${ValidationTrace.NODE_ACTIONS}); $mark")
+                if (endSteps.isNotEmpty()) {
+                    imports.needExecution()
+                    if (stopInActions) body.line("if (nlIsLastIteration() || __nlVuStopped || __nlNewVu) nlEnd(ctx); // NeoLoad End: once per virtual user, after its last iteration or its Stop Virtual User")
+                    else body.line("if (nlIsLastIteration()) nlEnd(ctx); // NeoLoad End: once per virtual user, after its last iteration")
+                    if (paced != null) body.line("else $paced")
+                } else if (paced != null) {
+                    body.line(if (stopInActions) "if (!__nlVuStopped && !__nlNewVu) $paced" else paced)
+                }
             }
             body.closeBlock()
         } else if (context.validationTags) {
@@ -212,7 +251,8 @@ class K6Generator {
             }
         }
 
-        if (context.validationTags) body.line("} catch (__nlErr) { nlAbort(__nlErr); throw __nlErr; } finally { nlIterEnd(); } $mark")
+        // a GoToNext / Stop Virtual User is never an exception of the iteration (nlAbort returns false)
+        if (context.validationTags) body.line("} catch (__nlErr) { if (nlAbort(__nlErr)) throw __nlErr; } finally { nlIterEnd(); } $mark")
         body.closeBlock()
         endMarker(body, context)
 
@@ -229,7 +269,8 @@ class K6Generator {
             if (context.validationTags) body.line("nlB(${ValidationTrace.NODE_END}); $mark")
             generateSteps(endSteps, body, context)
             if (usesWebSocket) body.line("nlWsCloseAll();")
-            if (context.validationTags) body.line("} catch (__nlErr) { nlX(__nlErr, ${ValidationTrace.NODE_END}); throw __nlErr; $mark")
+            if (endJumps.isNotEmpty()) generateJumpCatch(body, context, ValidationTrace.NODE_END, "in the End: the rest of the End is skipped")
+            else if (context.validationTags) body.line("} catch (__nlErr) { nlX(__nlErr, ${ValidationTrace.NODE_END}); throw __nlErr; $mark")
             body.nextBlock("finally")
             // closed while __nlInEnd is still true: iteration -1, like the requests of the End
             if (context.validationTags) body.line("nlE(${ValidationTrace.NODE_END}); $mark")
@@ -237,8 +278,8 @@ class K6Generator {
             body.closeBlock()
             body.closeBlock()
             endMarker(body, context)
-            generateEndHelpers(body)
         }
+        if (endSteps.isNotEmpty() || stopVu) generateEndHelpers(body, endSteps.isNotEmpty(), stopVu, imports)
         if (pacing != null) generatePacingHelper(body)
 
         // teardown(): End when the virtual users could not play it (+ Kafka producer / SQL connection cleanup)
@@ -484,7 +525,8 @@ class K6Generator {
      * fixed number of iterations per VU (`per-vu-iterations`, or `shared-iterations` with one VU such as
      * `k6 run --iterations N` and the Check User Path K6). Otherwise the End falls back to teardown().
      */
-    private fun generateEndHelpers(body: K6ScriptBuilder) {
+    private fun generateEndHelpers(body: K6ScriptBuilder, end: Boolean = true, stopVu: Boolean = false, imports: ImportCollector? = null) {
+        imports?.needExecution()
         body.emptyLine()
         body.comment("Iterations played by each virtual user of a k6 scenario, 0 when k6 cannot know them (duration-based test)")
         body.openBlock("function nlScenarioIterations(s)")
@@ -493,12 +535,76 @@ class K6Generator {
         body.line("if (s.executor === 'shared-iterations' && (s.vus || 1) === 1) return s.iterations;")
         body.line("return 0;")
         body.closeBlock()
-        body.openBlock("function nlIsLastIteration()")
-        body.line("try { const n = nlScenarioIterations(exec.test.options.scenarios[exec.scenario.name]); return n > 0 && exec.vu.iterationInScenario + 1 >= n; } catch (e) { return false; }")
-        body.closeBlock()
-        body.openBlock("function nlEndPerVu()")
-        body.line("try { const all = Object.values(exec.test.options.scenarios || {}); return all.length > 0 && all.every((s) => nlScenarioIterations(s) > 0); } catch (e) { return false; }")
-        body.closeBlock()
+        if (end) {
+            body.openBlock("function nlIsLastIteration()")
+            body.line("try { const n = nlScenarioIterations(exec.test.options.scenarios[exec.scenario.name]); return n > 0 && exec.vu.iterationInScenario + 1 >= n; } catch (e) { return false; }")
+            body.closeBlock()
+            body.openBlock("function nlEndPerVu()")
+            body.line("try { const all = Object.values(exec.test.options.scenarios || {}); return all.length > 0 && all.every((s) => nlScenarioIterations(s) > 0); } catch (e) { return false; }")
+            body.closeBlock()
+        }
+        if (stopVu) {
+            imports?.needSleep()
+            body.comment("Virtual user stopped by a NeoLoad Stop Virtual User: its iterations are empty, one per second in a test by duration (not a busy loop)")
+            body.openBlock("function nlVuIdle()")
+            body.line("let n = 0;")
+            body.line("try { n = nlScenarioIterations(exec.test.options.scenarios[exec.scenario.name]); } catch (e) { n = 0; }")
+            body.line("if (n === 0) sleep(1);")
+            body.closeBlock()
+        }
+    }
+
+    /**
+     * NeoLoad GoToNext / Stop Virtual User are thrown (a `return` would only leave the `group()` callback of the
+     * enclosing transaction) and caught by the iteration, the Init or the End, which are not in error; the NeoLoad
+     * Try…Catch and the JavaScript steps let them through. See [FlowJump].
+     */
+    private fun generateFlowJumpHelpers(body: K6ScriptBuilder) {
+        body.emptyLine()
+        body.comment("NeoLoad GoToNext / Stop Virtual User: thrown up to the iteration (a return would only leave the group() of the transaction)")
+        body.line("const NL_GOTO_NEXT = { nl: 'goto' };")
+        body.line("const NL_STOP_VU = { nl: 'stopvu' };")
+        body.line("const NL_NEW_VU = { nl: 'newvu' };")
+        body.line("let __nlVuStopped = false; // Stop Virtual User: the End is played, then this virtual user plays nothing more")
+        body.line("let __nlNewVu = false; // Stop Virtual User « start a new virtual user »: the End, then the Init again")
+        body.line("function nlFlow(e) { return e === NL_GOTO_NEXT || e === NL_STOP_VU || e === NL_NEW_VU; }")
+    }
+
+    /**
+     * `} catch (__nlErr) {` of a section (Init, Actions, End) containing a GoToNext / Stop Virtual User: the jump ends
+     * the section without error (Check User Path K6: its open elements are closed as stopped), any other exception is
+     * reported and thrown again. The caller closes the block (or opens its finally).
+     */
+    private fun generateJumpCatch(body: K6ScriptBuilder, context: GeneratorContext, section: Int, what: String) {
+        body.nextBlock("catch (__nlErr)")
+        if (context.validationTags) body.line("if (nlFlow(__nlErr)) nlJump($section, __nlErr); else nlX(__nlErr, $section); ${ValidationTrace.MARK}")
+        body.line("if (!nlFlow(__nlErr)) throw __nlErr; // NeoLoad GoToNext / Stop Virtual User $what")
+    }
+
+    /** Code of a NeoLoad GoToNext / Stop Virtual User step (closed as stopped before the jump in the Check User Path K6). */
+    private fun generateFlowJump(step: JavaScriptStep, flow: FlowJump, builder: K6ScriptBuilder, context: GeneratorContext) {
+        val node = context.currentNode
+        val name = step.name?.let { " « $it »" } ?: ""
+        val mark = ValidationTrace.MARK
+        when (flow) {
+            FlowJump.GOTO_NEXT -> {
+                builder.comment("NeoLoad GoToNext$name: the rest of the iteration is skipped (End after the last iteration only)")
+                if (context.validationTags) builder.line("nlE($node, \"stop\", \"GoToNext : itération suivante\"); $mark")
+                builder.line("throw NL_GOTO_NEXT;")
+            }
+            FlowJump.STOP_VU -> {
+                builder.comment("NeoLoad Stop Virtual User$name: the End is played, then this virtual user plays nothing more")
+                if (context.validationTags) builder.line("nlEmit({ ev: \"vu\", st: \"stop\" }); nlE($node, \"stop\", \"Stop VU : utilisateur virtuel arrêté\"); $mark")
+                builder.line("__nlVuStopped = true;")
+                builder.line("throw NL_STOP_VU;")
+            }
+            FlowJump.NEW_VU -> {
+                builder.comment("NeoLoad Stop Virtual User$name, « start a new virtual user »: the End is played, then the Init again")
+                if (context.validationTags) builder.line("nlEmit({ ev: \"vu\", st: \"new\" }); nlE($node, \"stop\", \"Stop VU : nouvel utilisateur virtuel\"); $mark")
+                builder.line("__nlNewVu = true;")
+                builder.line("throw NL_NEW_VU;")
+            }
+        }
     }
 
     /** NeoLoad pacing: the iteration lasts at least `min` seconds (a random duration up to `max` for a random pacing). */
@@ -660,7 +766,7 @@ class K6Generator {
         if (context.validationTags) builder.line("nlB($node${ValidationTrace.beginOptions(step, context)}); ${ValidationTrace.MARK}")
         val issuesBefore = context.issues.size
         generateStepBody(step, builder, context)
-        if (context.validationTags) builder.line("${ValidationTrace.endCall(step, node)} ${ValidationTrace.MARK}")
+        if (context.validationTags) ValidationTrace.endCall(step, node)?.let { builder.line("$it ${ValidationTrace.MARK}") }
         if (context.sourceMap) endMarker(builder, context)
         context.currentNode = parentNode
         // Issues raised inside this element (extractors) get its occurrence index
@@ -742,7 +848,7 @@ class K6Generator {
                 FlowControlGenerator.generateSwitch(step.switch, builder, context, ::generateStep)
             }
 
-            is JavaScriptStep -> {
+            is JavaScriptStep -> if (step.flow != null) generateFlowJump(step, step.flow, builder, context) else {
                 step.name?.let { builder.comment("JavaScript: $it") }
                 builder.comment("NOTE: NeoLoad JavaScript — may need manual adaptation for K6 runtime")
                 context.warnings.add("JavaScript step '${step.name ?: "inline"}': NeoLoad JS may use APIs not available in K6")
@@ -758,6 +864,8 @@ class K6Generator {
                 builder.line("console.warn('JavaScript step error: ' + e.message);")
                 // Check User Path K6: the error is caught here, the element is reported « JS-KO » with its message
                 if (context.validationTags) builder.line("nlFail(\"JavaScript : \" + nlMsg(e)); ${ValidationTrace.MARK}")
+                // in a NeoLoad Try…Catch, the error plays its catch steps
+                if (context.tryDepth > 0) builder.line("throw e; // NeoLoad Try…Catch: the catch steps are played")
                 builder.closeBlock()
             }
 

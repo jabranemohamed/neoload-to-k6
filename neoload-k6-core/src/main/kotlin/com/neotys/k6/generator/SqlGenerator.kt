@@ -250,10 +250,11 @@ object SqlGenerator {
         builder.line("const sqlErrors = new Counter('sql_errors');")
         builder.emptyLine()
         builder.comment("Timed wrappers: one sql_duration sample per statement (tag name=<NeoLoad action>)")
-        builder.block("function sqlExec(db, name, statement, ...args)") {
+        builder.comment("An error is logged and counted (sql_errors), then thrown again when rethrow is true: statement in a NeoLoad Try…Catch")
+        builder.block("function sqlExec(db, name, statement, rethrow)") {
             line("const t0 = Date.now();")
             openBlock("try")
-            line("const result = db.exec(statement, ...args);")
+            line("const result = db.exec(statement);")
             line("sqlDuration.add(Date.now() - t0, { name });")
             line("return result;")
             closeBlock()
@@ -263,13 +264,14 @@ object SqlGenerator {
             line("console.error(`SQL ${'$'}{name}: ${'$'}{e}`);")
             // Check User Path K6: the error is swallowed here, the SQL element is reported in error with its message
             if (context.validationTags) line("nlFail(\"SQL \" + name + \" : \" + e); ${ValidationTrace.MARK}")
+            line("if (rethrow) throw e;")
             line("return null;")
             closeBlock()
         }
-        builder.block("function sqlQuery(db, name, statement, ...args)") {
+        builder.block("function sqlQuery(db, name, statement, rethrow)") {
             line("const t0 = Date.now();")
             openBlock("try")
-            line("const rows = db.query(statement, ...args);")
+            line("const rows = db.query(statement);")
             line("sqlDuration.add(Date.now() - t0, { name });")
             line("return rows;")
             closeBlock()
@@ -279,6 +281,7 @@ object SqlGenerator {
             line("console.error(`SQL ${'$'}{name}: ${'$'}{e}`);")
             // Check User Path K6: the error is swallowed here, the SQL element is reported in error with its message
             if (context.validationTags) line("nlFail(\"SQL \" + name + \" : \" + e); ${ValidationTrace.MARK}")
+            line("if (rethrow) throw e;")
             line("return [];")
             closeBlock()
         }
@@ -341,14 +344,16 @@ object SqlGenerator {
         if (statementCount > 1) {
             builder.comment("NOTE: $statementCount statements in one action — some drivers reject multi-statement exec; split if needed")
         }
+        // in a NeoLoad Try…Catch, an SQL error plays the catch steps
+        val rethrow = if (context.tryDepth > 0) ", true); // in a NeoLoad Try…Catch: an error plays the catch steps" else ");"
         when (step.type) {
             SqlStatementType.UPDATE -> {
-                builder.line("sqlExec($handle, '$label', $literal);")
+                builder.line("sqlExec($handle, '$label', $literal$rethrow")
             }
             SqlStatementType.QUERY -> {
                 val n = context.nameCounters.merge("sqlRows", 1, Int::plus)!!
                 val rowsVar = "rows$n"
-                builder.line("const $rowsVar = sqlQuery($handle, '$label', $literal);")
+                builder.line("const $rowsVar = sqlQuery($handle, '$label', $literal$rethrow")
                 if (step.variableName != null) {
                     builder.line("sqlVariables(ctx, '${escapeJs(step.variableName)}', $rowsVar); // \${${step.variableName}}, \${${step.variableName}_<col>}, \${${step.variableName}_<col>_<row>} ...")
                 }
