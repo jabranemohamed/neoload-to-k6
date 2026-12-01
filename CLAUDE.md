@@ -716,7 +716,8 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 | User Path `init` | `function nlInit()` appelée par `default function()` au **premier tour de chaque VU** (comme NeoLoad : même cookie jar et mêmes variables que les Actions ; `setup()` k6 tournerait une seule fois dans un cookie jar séparé et perdrait la session) |
 | User Path `actions` | `default function()` (`ctx` part des variables de l'Init) |
 | User Path `actions` : pacing (`pacingMode` `MODE_PACING_SIMPLE` / plage, en secondes) | `nlPacing(__nlIterationStart, min[, max])` en fin d'itération : l'itération dure au moins le pacing (comme NeoLoad ; non joué par le Check User Path K6, qui neutralise `sleep`) |
-| Session entre itérations | `noCookiesReset: true` (options du script ou du scénario) : k6 vide le cookie jar après chaque itération par défaut, NeoLoad garde la session du VU (login de l'Init compris) ; les parcours « reset de session » vident le jar eux-mêmes |
+| Session entre itérations | `noCookiesReset: true` (options du script ou du scénario) : k6 vide le cookie jar après chaque itération par défaut, NeoLoad garde la session du VU (login de l'Init compris) |
+| Parcours « reset de session » (`UserSession.RESET_ON`, `user-session: reset_on` en YAML) | un cookie jar neuf par itération : `let __nlJar = null;` puis `__nlJar = new http.CookieJar();` en tête de `default`, passé à chaque requête (`jar: __nlJar`), à `nlCookie` et aux WebSocket (`GeneratorContext.cookieJar`). L'Init, jouée au 1er tour, partage le jar des Actions de ce tour (ses cookies ne valent que pour lui) ; l'End joué par le VU prend le jar de son dernier tour, celui de `teardown()` le jar par défaut (`jar: null`). k6 ne sait pas vider le jar du VU : `http.cookieJar().clear()` sans URL ne fait rien (k6 2.4) et `clear(url)` oublie les cookies de domaine et ceux d'un autre chemin ; `noCookiesReset` est global au test |
 | User Path `end` | `function nlEnd(ctx)` jouée **par le VU après sa dernière itération** (même session, mêmes variables) quand k6 la connaît (`per-vu-iterations`, ou `shared-iterations` à 1 VU : `k6 run --iterations N`, Check User Path K6) ; sinon (test à la durée) une fois dans `teardown()` (`if (!nlEndPerVu()) nlEnd({})`), sans la session des VU. Les traces de validation de l'End gardent l'itération -1 |
 | Transaction / Container | `group('name', () => { ... })` |
 | HTTP Request | `http.get()` / `http.post()` / `http.request()` |
@@ -751,7 +752,7 @@ Les dossiers `%resources%`, `project-settings`, `monitoring-agents`, `zones`, `j
 | SQL Connection (action avancée) | `const db_<conn> = sql.open(driver_<id>, DB_<CONN>_DSN)` au scope module (`k6/x/sql` + `k6/x/sql/driver/<id>`), DSN dérivée de l'URL JDBC, identifiants via `__ENV.DB_<CONN>_USER/_PASSWORD` |
 | SQL (UPDATE / QUERY) | `sqlExec(db, name, statement)` / `const rowsN = sqlQuery(...)` (wrappers chronométrés → métriques `sql_duration`, `sql_errors` ; une erreur est journalisée et avalée, sauf dans un Try…Catch NeoLoad : `sqlExec(…, true)` la relance) ; `variableName` → `sqlVariables(ctx, name, rows)` qui expose `${name}`, `${name_col}`, `${name_col_N}`, `${name_col_count}` comme NeoLoad |
 | SQL Disconnection | `db_<conn>.close()` dans `teardown()` |
-| WebSocket channel (`websocket-channel-action`) | `nlWsOpen(uid, nom, nlWsUrl(BASE_URL + chemin), { jar: http.cookieJar(), headers })` (`k6/websockets`) : en-têtes de la poignée de main enregistrés sauf `Cookie`/`Host`/`Connection`/`Upgrade`/`Sec-WebSocket-*` (cookies de la session HTTP via le cookie jar) |
+| WebSocket channel (`websocket-channel-action`) | `nlWsOpen(uid, nom, nlWsUrl(BASE_URL + chemin), { jar: http.cookieJar(), headers })` (`jar: __nlJar || http.cookieJar()` pour un parcours « reset de session ») (`k6/websockets`) : en-têtes de la poignée de main enregistrés sauf `Cookie`/`Host`/`Connection`/`Upgrade`/`Sec-WebSocket-*` (cookies de la session HTTP via le cookie jar) |
 | WebSocket message (`websocket-action`) | `nlWsSend(uidCanal, corps)` (texte, variables résolues) ; messages mis en file jusqu'à l'ouverture du canal ; `nlWsCloseAll()` en fin d'itération et de `teardown()` ; un canal de l'Init est rouvert à l'itération suivante |
 | Custom Action | Commenté avec warning |
 | Server | `const BASE_URL_* = __ENV.BASE_URL_* \|\| 'https://...'` |
@@ -946,6 +947,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
 # Gherkin (feature française : Contexte, Plan du scénario, formulaires, redirections, télémétrie, Exemples, source map),
 # connexion SSO SAML (formulaire postType 1 rejoué depuis ses paramètres, entités HTML numériques, en-tête Cookie variabilisé, redirection par refererUid ; vrai k6 + serveur local),
 # GoToNext / Stop VU / nouveau VU et catch des Try après une erreur JS ou SQL (FlowJumpTest : vrai k6 + serveur local, xk6-sql remplacé par un faux module, chronologie du Check User Path K6 ; en Playwright : PlaywrightFlowJumpTest, vrai Playwright),
+# session du VU (NeoLoadParityTest : cookies gardés d'une itération à l'autre, ou cookie jar neuf à chaque itération pour un parcours « reset de session » ; vrai k6 + serveur local),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
 # comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel), WebSocket (serveur WS local + vrai k6)
 # SapGeneratorTest rejoue un script SAP en simulation et fait un Check User Path K6 SAP si K6_SAPGUI=<k6 construit avec xk6-sapgui>
@@ -1212,6 +1214,10 @@ ses nœuds requête rendent `[name=…;path=…;uid=…]` par `convertValueToTex
   survit d'une itération à l'autre, l'End est joué par le VU avec sa session, un VU d'une population reste sur un seul
   parcours, la dernière charge d'une politique est tenue jusqu'à la fin. Sans `noCookiesReset`, k6 perdait la session
   du login de l'Init dès la 2ᵉ itération, et l'End joué dans `teardown()` partait sans session (déconnexion en erreur).
+  Un parcours `RESET_ON` repart d'un cookie jar neuf à chaque itération (`NeoLoadParityTest`, vrai k6). Attention : le
+  parseur XML déduit `RESET_ON` de `virtual-user type` (tout sauf `LEGACY`), alors que le réglage de NeoLoad est
+  `actions-container clearUserIterationDataMode` (`AUTO`, `OFF`, `ON`), qu'il ne lit pas ; tous les projets réels vus
+  (SMK, Vega, AEDG, eO2, APIM) sont `type="LEGACY"`, donc `RESET_AUTO` (session gardée).
 - `pacingValue` / `pacingStart` / `pacingEnd` sont en secondes ; une valeur reste dans le XML quand le pacing est
   désactivé (`MODE_NO_PACING`) : ne la lire que selon `pacingMode`.
 - Proxy « aucun » dans les options : k6 garde le proxy hérité de Windows (`HTTPS_PROXY` Zscaler sur le poste GRDF) ;

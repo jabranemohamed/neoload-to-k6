@@ -98,7 +98,8 @@ object WebSocketGenerator {
                 }.filter { (n, _) -> n.lowercase() !in SKIPPED_HEADERS && !n.lowercase().startsWith("sec-websocket") }
                 builder.comment("WebSocket channel « $name » (${p["path"] ?: "/"})")
                 builder.openBlock("nlWsOpen('${esc(uid)}', '${esc(name)}', nlWsUrl($url),")
-                builder.line("jar: http.cookieJar(),")
+                // « Reset user session »: the jar of the iteration (null in teardown(): the default jar)
+                builder.line("jar: ${context.cookieJar?.let { "$it || http.cookieJar()" } ?: "http.cookieJar()"},")
                 if (headers.isNotEmpty()) {
                     builder.openBlock("headers:")
                     for ((n, v) in headers) builder.line("'${esc(n)}': ${value(v, context)},")

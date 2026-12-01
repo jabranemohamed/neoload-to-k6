@@ -63,6 +63,9 @@ class K6Generator {
             ignoreExtensions = ignoreExtensions.map { it.lowercase().let { e -> if (e.startsWith(".")) e else ".$e" } }.toSet(),
             sapPasswordRef = SapGenerator.passwordColumnRef(userPath, relevantVariables),
             redirectSources = userPath.farRedirectSources(),
+            // NeoLoad « Reset user session »: a cookie jar per iteration (see the start of default below)
+            cookieJar = if (userPath.userSession == UserSession.RESET_ON &&
+                (hasHttpRequest(userPath) || WebSocketGenerator.usesWebSocket(userPath))) "__nlJar" else null,
         )
 
         val body = K6ScriptBuilder()
@@ -92,7 +95,7 @@ class K6Generator {
         // Recorded Cookie headers kept for their NeoLoad variables: the cookie jar wins (see RequestGenerator)
         if (hasCookieHeaderWithVariables(userPath)) {
             imports.needHttp()
-            generateCookieHelper(body)
+            generateCookieHelper(body, context.cookieJar)
         }
         if (context.validationTags) generateTraceHelper(body, userPath)
 
@@ -112,10 +115,19 @@ class K6Generator {
             ScenarioGenerator.generate(filteredScenario, project.slaProfiles, body)
         } else if (hasHttpRequest(userPath) || usesWebSocket) {
             // k6 empties the cookie jar after every iteration by default, NeoLoad keeps the session of the virtual
-            // user (Init login included); "Reset user session" paths clear the jar themselves (see below)
+            // user (Init login included); "Reset user session" paths use a new cookie jar for every iteration (below)
             body.emptyLine()
             body.comment("Cookies kept from one iteration to the next, like NeoLoad (k6 empties the cookie jar after each iteration by default)")
             body.line("export const options = { noCookiesReset: true };")
+        }
+        // NeoLoad « Reset user session »: k6 cannot empty the cookie jar of the virtual user (cookieJar().clear()
+        // without a URL does nothing, clear(url) misses domain cookies and cookies of other paths), and noCookiesReset
+        // is global to the test: each iteration gets its own jar, passed to every request (GeneratorContext.cookieJar)
+        if (context.cookieJar != null) {
+            imports.needHttp()
+            body.emptyLine()
+            body.comment("NeoLoad \"Reset user session\": a new cookie jar (a new browser) for every iteration, passed to every request")
+            body.line("let ${context.cookieJar} = null;")
         }
 
         // NeoLoad GoToNext / Stop Virtual User: thrown up to the iteration (see FlowJump)
@@ -178,11 +190,12 @@ class K6Generator {
                 (if (hasInit) ": its Init is played again (with the cookies of this k6 virtual user)" else ""))
         }
 
-        // Cookie jar management based on session policy (a new browser for every iteration)
-        if (userPath.userSession == UserSession.RESET_ON && (context.trackLastResponse || usesWebSocket || hasHttpRequest(userPath))) {
-            imports.needHttp()
-            if (hasInit) body.line("if (__nlInit !== null) http.cookieJar().clear(); // Session reset ON (Init cookies kept on the first iteration)")
-            else body.line("http.cookieJar().clear(); // Session reset ON")
+        // NeoLoad « Reset user session »: a new browser for every iteration. The Init, played in the first iteration,
+        // shares its jar with the Actions of that iteration (its cookies are kept on the first iteration only); the
+        // End played by the virtual user uses the jar of its last iteration, the one of teardown() the default jar
+        if (context.cookieJar != null) {
+            body.line("${context.cookieJar} = new http.CookieJar(); // Session reset ON: a new cookie jar for every iteration" +
+                (if (hasInit) " (the Init cookies are kept on the first iteration)" else ""))
         }
         val endSteps = userPath.end?.steps ?: emptyList()
         if (hasInit) {
@@ -485,13 +498,15 @@ class K6Generator {
      * the values of the recording: those that the cookie jar already holds for the URL are dropped, otherwise
      * k6 would send both and the server would read the stale one first (OpenID state cookie, JSESSIONID…).
      */
-    private fun generateCookieHelper(body: K6ScriptBuilder) {
+    private fun generateCookieHelper(body: K6ScriptBuilder, cookieJar: String?) {
         body.emptyLine()
         body.comment("NeoLoad Cookie header with variables: its recorded cookies already in the cookie jar for the URL are not sent twice (the jar wins); cookies whose value is a variable are always sent")
         body.line("let __nlUrl; // URL of the request being built, evaluated once")
         body.openBlock("function nlCookie(url, recorded, injected)")
         body.line("let jar = {};")
-        body.line("try { jar = http.cookieJar().cookiesForURL(url) || {}; } catch (e) { jar = {}; }")
+        // « Reset user session »: the jar of the iteration (null in teardown(): the default jar, like the requests)
+        val jarExpr = if (cookieJar != null) "($cookieJar || http.cookieJar())" else "http.cookieJar()"
+        body.line("try { jar = $jarExpr.cookiesForURL(url) || {}; } catch (e) { jar = {}; }")
         body.line("const kept = String(recorded || '').split(/;\\s*/).filter((c) => c && !(c.split('=')[0].trim() in jar));")
         body.line("if (injected) kept.unshift(injected);")
         body.line("return kept.join('; ');")

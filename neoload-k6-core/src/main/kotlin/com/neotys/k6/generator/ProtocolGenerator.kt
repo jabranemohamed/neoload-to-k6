@@ -85,6 +85,12 @@ data class GeneratorContext(
      * step, SQL statement) is thrown again there, so that the catch steps are played like in NeoLoad.
      */
     var tryDepth: Int = 0,
+    /**
+     * NeoLoad « Reset user session » ([com.neotys.k6.model.UserSession.RESET_ON]): JavaScript expression of the cookie
+     * jar of the current iteration, passed as `jar` to every request and WebSocket (k6 cannot empty the cookie jar of
+     * the virtual user); null: the jar of the virtual user, kept from one iteration to the next.
+     */
+    val cookieJar: String? = null,
 )
 
 /**

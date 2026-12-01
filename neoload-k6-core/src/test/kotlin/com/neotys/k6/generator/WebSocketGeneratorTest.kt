@@ -116,6 +116,11 @@ class WebSocketGeneratorTest {
             .contains("nlWsSend('chan', `{\"type\":\"location\",\"value\":\"/lists/\${")
             .contains("nlWsCloseAll();")
         assertThat(s.warnings).noneMatch { it.contains("not converted") || it.contains("not supported") }
+
+        // NeoLoad « Reset user session »: the channel uses the cookie jar of the iteration
+        val reset = lp.project.copy(userPaths = lp.project.userPaths.map { it.copy(userSession = com.neotys.k6.model.UserSession.RESET_ON) })
+        assertThat(K6Generator().generate(reset.userPaths.single { it.name == "P" }, reset, embedScenario = false).content)
+            .contains("jar: __nlJar || http.cookieJar(),")
     }
 
     @Test

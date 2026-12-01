@@ -200,4 +200,80 @@ class NeoLoadParityTest {
         // nodes at 15m and 1h55m, NeoLoad runs 2h: the 30 VU are held for the last 5 minutes
         assertThat(js).contains("{ duration: '5m', target: 30 }, // t=2h")
     }
+
+    /** Init /login sets INIT, each iteration visits /app/visit (sets VISIT on / and DEEP on /app only), End /logout. */
+    private fun sessionPath(port: Int, session: UserSession, withInit: Boolean) = NeoLoadProject(
+        servers = listOf(Server(name = "local", host = "127.0.0.1", scheme = "http", port = port)),
+        userPaths = listOf(UserPath(
+            name = "Session",
+            userSession = session,
+            init = if (withInit) Container(steps = listOf(request("/login"))) else null,
+            actions = Container(steps = listOf(request("/app/visit"))),
+            end = Container(steps = listOf(request("/logout"))),
+        )),
+    )
+
+    /** Replays the path 3 times with k6 (1 VU): "path: names of the cookies received", one line per request. */
+    private fun cookiesReceived(session: UserSession, withInit: Boolean = true): List<String> {
+        val k6 = K6Validator.findK6()
+        assumeTrue(k6 != null, "k6 is not installed")
+        val received = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+        server.createContext("/") { ex ->
+            val names = ex.requestHeaders["Cookie"].orEmpty().flatMap { it.split(';') }
+                .map { it.trim().substringBefore('=') }.filter { it.isNotEmpty() }.sorted()
+            received.add("${ex.requestURI.path}: ${names.joinToString(",")}")
+            when (ex.requestURI.path) {
+                "/login" -> ex.responseHeaders.add("Set-Cookie", "INIT=i; Path=/")
+                "/app/visit" -> {
+                    ex.responseHeaders.add("Set-Cookie", "VISIT=v; Path=/")
+                    ex.responseHeaders.add("Set-Cookie", "DEEP=d; Path=/app") // cookieJar().clear(BASE_URL) would miss it
+                }
+            }
+            ex.sendResponseHeaders(200, -1); ex.close()
+        }
+        server.start()
+        try {
+            val project = sessionPath(server.address.port, session, withInit)
+            val script = tempDir.resolve("scripts").resolve("session-${session.name.lowercase()}-$withInit.js")
+            Files.createDirectories(script.parent)
+            Files.writeString(script, generator.generate(project.userPaths[0], project, embedScenario = false).content)
+            val p = ProcessBuilder(k6, "run", "--quiet", "--no-usage-report", "--vus", "1", "--iterations", "3", script.toString())
+                .redirectErrorStream(true).start()
+            val log = p.inputStream.bufferedReader().readText()
+            assertThat(p.waitFor(120, TimeUnit.SECONDS)).isTrue()
+            assertThat(p.exitValue()).withFailMessage(log).isEqualTo(0)
+            return received.toList()
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    @Test
+    fun `Reset user session gives each iteration a new cookie jar passed to every request`() {
+        val project = sessionPath(8080, UserSession.RESET_ON, withInit = true)
+        val script = generator.generate(project.userPaths[0], project, embedScenario = false).content
+        assertThat(script).contains("let __nlJar = null;")
+        assertThat(script).contains("__nlJar = new http.CookieJar(); // Session reset ON")
+        assertThat(script).contains("/app/visit`, { jar: __nlJar, ")
+        assertThat(script).doesNotContain(".clear(")
+
+        val kept = sessionPath(8080, UserSession.RESET_AUTO, withInit = true)
+        assertThat(generator.generate(kept.userPaths[0], kept, embedScenario = false).content).doesNotContain("__nlJar")
+    }
+
+    @Test
+    fun `with Reset user session a cookie of an iteration is not sent by the next one`() {
+        // the Init cookies are kept on the first iteration only; the End uses the jar of the last iteration
+        assertThat(cookiesReceived(UserSession.RESET_ON)).containsExactly(
+            "/login: ", "/app/visit: INIT", "/app/visit: ", "/app/visit: ", "/logout: VISIT",
+        )
+        assertThat(cookiesReceived(UserSession.RESET_ON, withInit = false)).containsExactly(
+            "/app/visit: ", "/app/visit: ", "/app/visit: ", "/logout: VISIT",
+        )
+        // without it, the session of the virtual user (Init login included) goes on, like NeoLoad
+        assertThat(cookiesReceived(UserSession.RESET_AUTO)).containsExactly(
+            "/login: ", "/app/visit: INIT", "/app/visit: DEEP,INIT,VISIT", "/app/visit: DEEP,INIT,VISIT", "/logout: INIT,VISIT",
+        )
+    }
 }

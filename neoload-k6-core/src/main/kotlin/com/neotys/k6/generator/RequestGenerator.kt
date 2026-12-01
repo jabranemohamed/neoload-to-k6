@@ -256,6 +256,9 @@ object RequestGenerator {
             parts.add("redirects: 0")
         }
 
+        // NeoLoad « Reset user session »: the cookie jar of the iteration (see GeneratorContext.cookieJar)
+        context.cookieJar?.let { parts.add("jar: $it") }
+
         // Timeout
         request.timeout?.let {
             parts.add("timeout: '${it}ms'")
