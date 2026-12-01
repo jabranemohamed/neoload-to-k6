@@ -25,8 +25,11 @@ class PlaywrightGeneratorTest {
     private val space = """<html><body><p>Bienvenue</p><button onclick="fetch('/api/orders').then(r => r.json()).then(j => document.getElementById('n').textContent = j.count)">Commandes</button><span id="n"></span>
         <script>fetch('/api/profile')</script></body></html>"""
 
-    /** A NeoLoad project recorded on [port]: home page, link to /login, form POST /session (302 → /space), API calls. */
-    private fun project(port: Int): Path {
+    /**
+     * A NeoLoad project recorded on [port]: home page, link to /login, form POST /session (302 → /space), API calls.
+     * [goToNext]: a NeoLoad GoToNext after the first transaction.
+     */
+    private fun project(port: Int, goToNext: Boolean = false): Path {
         val dir = tempDir.resolve("Shop")
         Files.createDirectories(dir.resolve("recorded-responses"))
         dir.resolve("Shop.nlp").writeText("project.name=Shop\nproject.config.path=repository.xml\n")
@@ -43,7 +46,7 @@ class PlaywrightGeneratorTest {
               <variable-constant name="User" constantValue="alice" uid="v1"/>
               <virtual-user errorPolicy="DO_NOTHING" failedAssertionPolicy="DO_NOTHING" type="LEGACY" uid="P">
                 <actions-container element-number="1" execution-type="0" weightsEnabled="false">
-                  <weighted-embedded-action uid="t1"/>
+                  <weighted-embedded-action uid="t1"/>${if (goToNext) "\n                  <weighted-embedded-action uid=\"g1\"/>" else ""}
                   <weighted-embedded-action uid="t2"/>
                   <weighted-embedded-action uid="t3"/>
                 </actions-container>
@@ -51,6 +54,7 @@ class PlaywrightGeneratorTest {
               <http-page name="01 Accueil" uid="t1"><embedded-action>r1</embedded-action><embedded-action>r1b</embedded-action><embedded-action>r2</embedded-action></http-page>
               <http-page name="02 Connexion" uid="t2"><embedded-action>r3</embedded-action><embedded-action>r4</embedded-action><embedded-action>r5</embedded-action><embedded-action>r6</embedded-action></http-page>
               <http-page name="03_Cliquer sur Commandes" uid="t3"><embedded-action>r7</embedded-action></http-page>
+              ${if (goToNext) """<gotonext-action name="Fin du tour" uid="g1"/>""" else ""}
               <http-action actionType="1" method="GET" name="/" path="/" serverUid="local" uid="r1" recordedResponseCode="200">$nav
                 <responsePageFileDescription>recorded-responses/res_home</responsePageFileDescription>
                 <responseHeaders>HTTP/1.1 200 OK&#xd;
@@ -278,6 +282,29 @@ class PlaywrightGeneratorTest {
             assertThat(actions.children.map { it.title to it.failed }).withFailMessage(info(ui))
                 .containsExactly("01 Accueil" to false, "02 Connexion" to true, "03_Cliquer sur Commandes" to false)
             assertThat(actions.children.mapNotNull { it.shot }).hasSize(3).allMatch { Files.isRegularFile(it) }
+        } finally {
+            server.stop(0)
+        }
+    }
+
+    /** NeoLoad GoToNext in browser mode: the round ends there, the following transactions are not played (nor awaited). */
+    @Test
+    fun `a GoToNext ends the round in browser mode`() {
+        val npm = PlaywrightRunner.findNpm()
+        val runtime = PlaywrightRunner.defaultRuntimeDir()
+        val bare = PlaywrightRunner.findNode(runtime) != null && Files.isRegularFile(runtime.resolve(PlaywrightRunner.PLAYWRIGHT_CLI))
+        assumeTrue(npm != null || bare, "neither npm nor a Playwright runtime prepared without npm")
+        val server = server()
+        try {
+            val lp = load(project(server.address.port, goToNext = true))
+            val ui = PlaywrightRunner().validate(lp.projectDir, lp.project, "P", PlaywrightRunner.Options(PlaywrightMode.BROWSER, env = mapOf("NL_PASSWORD" to "x"), waitSeconds = 4))
+            val info = "passed=${ui.passed} status=${ui.status} error=${ui.error} steps=${ui.steps}\n${ui.scriptContent}\n${ui.log}"
+            assertThat(ui.scriptContent).withFailMessage(info).contains("throw nlJump(NL_GOTO_NEXT, 'Fin du tour');")
+            // /api/check (never made by the page) belongs to 02 Connexion, which is not played any more: nothing is missing
+            assertThat(ui.passed).withFailMessage(info).isTrue()
+            val actions = ui.steps.single { it.title == "Actions" }
+            assertThat(actions.children.map { it.title to it.failed }).withFailMessage(info).containsExactly("01 Accueil" to false)
+            assertThat(ui.network.map { it.url }).withFailMessage(info).noneMatch { it.endsWith("/session") || it.endsWith("/api/orders") }
         } finally {
             server.stop(0)
         }

@@ -220,6 +220,7 @@ class PlaywrightGenerator {
             header.line("import { ctx, v, defineVariables, nlStep, nlThink, nlTodo, nlCsv, nlList, nlCounter, NL_ITERATIONS,")
             header.line(if (api) "  nlFetch, nlExpectStatus, nlExtract, nlCheck } from './nl-runtime';"
                 else "  nlWatch, nlExpectResponses, nlClick, nlClickLink, nlFill, nlSubmit, nlSubmitActive, NL_TODO_WAIT_MS } from './nl-runtime';")
+            if (jumps.isNotEmpty()) header.line("import { nlVirtualUser, nlJump, nlFlow, NL_GOTO_NEXT, NL_STOP_VU, NL_NEW_VU } from './nl-runtime';")
             header.emptyLine()
             if (baseConsts.isNotEmpty()) {
                 if (o.sourceMap) header.line(SourceMapMarkers.begin("pw-config", "Serveurs", "BASE_URL_*"))
@@ -300,10 +301,33 @@ class PlaywrightGenerator {
 
         // ------------------------------------------------------------------ test
 
+        /**
+         * NeoLoad GoToNext / Stop Virtual User steps played by this script. The browser mode does not evaluate the
+         * conditions (If: « Alors » branch, Switch: first case, While: once): a jump below one of them is not played.
+         */
+        val jumps: List<FlowJump> = listOfNotNull(up.init?.steps, up.actions.steps, up.end?.steps).flatMap { playedJumps(it) }
+
+        fun playedJumps(steps: List<Step>): List<FlowJump> = steps.flatMap { s ->
+            when {
+                s is JavaScriptStep && s.flow != null -> listOf(s.flow)
+                !api && (s is IfStep || s is SwitchStep || s is WhileStep) -> emptyList()
+                else -> s.children.flatMap { playedJumps(it) }
+            }
+        }
+
+        /** Browser mode: depth of the conditions not evaluated (If, Switch, While), where a jump is not played. */
+        var unevaluated = 0
+
         fun testBody() {
             val title = if (api) "${up.name} (API)" else up.name
             b.openBlock("test(${str(title)}, async ({ ${if (api) "request" else "page"} }) =>")
             if (api) b.line("let r: any;") else b.line("nlWatch(page);")
+            if (jumps.isNotEmpty()) virtualUser() else sections()
+            b.closeBlock(");")
+        }
+
+        /** Init, rounds of the Actions, End, played one after the other (User Path without GoToNext / Stop Virtual User). */
+        fun sections() {
             up.init?.takeIf { it.steps.isNotEmpty() }?.let {
                 mark("init", "Init")
                 container("Init", it.steps)
@@ -319,7 +343,40 @@ class PlaywrightGenerator {
                 container("End", it.steps)
                 end()
             }
-            b.closeBlock(");")
+        }
+
+        /**
+         * User Path with GoToNext / Stop Virtual User: each section is a callback of nlVirtualUser, which catches the
+         * jumps thrown by the steps (a `return` would only leave the step of the enclosing transaction) and plays the
+         * End and the following rounds like NeoLoad (see nlVirtualUser in nl-runtime.ts).
+         */
+        fun virtualUser() {
+            val sections = mutableListOf<String>()
+            up.init?.takeIf { it.steps.isNotEmpty() }?.let {
+                mark("init", "Init")
+                b.openBlock("const nlInit = async () =>")
+                container("Init", it.steps)
+                b.closeBlock(";")
+                end()
+                sections += "init: nlInit"
+            }
+            mark("actions", "Actions")
+            b.openBlock("const nlActions = async (it: number) =>")
+            container("Actions", up.actions.steps, iterationTitle = true)
+            b.closeBlock(";")
+            end()
+            sections += "actions: nlActions"
+            up.end?.takeIf { it.steps.isNotEmpty() }?.let {
+                mark("end", "End")
+                b.openBlock("const nlEnd = async () =>")
+                container("End", it.steps)
+                b.closeBlock(";")
+                end()
+                sections += "end: nlEnd"
+            }
+            b.comment("NeoLoad GoToNext / Stop Virtual User : levés jusqu'ici (un return ne quitterait que l'étape de la transaction) ;")
+            b.comment("nlVirtualUser joue l'Init, les tours des Actions et l'End comme NeoLoad")
+            b.line("await nlVirtualUser({ ${sections.joinToString(", ")} });")
         }
 
         fun stepArgs() = if (api) "" else ", page"
@@ -358,7 +415,7 @@ class PlaywrightGenerator {
                         b.closeBlock()
                     } else {
                         b.comment("Boucle « Tant que » NeoLoad jouée une fois (la condition porte sur des valeurs non extraites en mode navigateur)")
-                        steps(s.whileLoop.steps)
+                        unevaluated++; steps(s.whileLoop.steps); unevaluated--
                     }
                     end()
                 }
@@ -372,7 +429,7 @@ class PlaywrightGenerator {
                     } else {
                         b.comment("Condition NeoLoad : branche « Alors » seulement (${conditionText(s.ifThenElse.conditions)})")
                         warnings += "Condition « ${s.ifThenElse.name ?: "If"} » : seule la branche « Alors » est jouée en mode navigateur"
-                        steps(s.ifThenElse.then.steps)
+                        unevaluated++; steps(s.ifThenElse.then.steps); unevaluated--
                     }
                     end()
                 }
@@ -385,11 +442,11 @@ class PlaywrightGenerator {
                         b.closeBlock()
                     } else {
                         b.comment("Switch NeoLoad : premier cas seulement")
-                        s.switch.cases.firstOrNull()?.let { steps(it.steps) }
+                        s.switch.cases.firstOrNull()?.let { unevaluated++; steps(it.steps); unevaluated-- }
                     }
                     end()
                 }
-                is JavaScriptStep -> {
+                is JavaScriptStep -> if (s.flow != null) flowJump(s, s.flow) else {
                     mark("javascript", s.name ?: "JavaScript")
                     if (api) {
                         b.comment("JavaScript NeoLoad converti (ctx = variables) : à revoir")
@@ -408,6 +465,7 @@ class PlaywrightGenerator {
                     steps(s.steps)
                     b.closeBlock()
                     b.openBlock("catch (e)")
+                    if (unevaluated == 0 && playedJumps(s.steps).isNotEmpty()) b.line("if (nlFlow(e)) throw e; // NeoLoad GoToNext / Stop Virtual User : pas une erreur, le catch n'est pas joué")
                     b.line("console.error('Try…Catch : ' + e);")
                     steps(s.catchSteps)
                     b.closeBlock()
@@ -566,12 +624,50 @@ class PlaywrightGenerator {
 
         fun flush() {
             val list = pending.lastOrNull() ?: return
+            expectResponses(list)
+            list.clear()
+        }
+
+        /** Browser mode, before a GoToNext / Stop Virtual User: the requests awaited by the enclosing steps are awaited now. */
+        fun flushAll() {
+            expectResponses(pending.flatten())
+            pending.forEach { it.clear() }
+        }
+
+        fun expectResponses(list: List<String>) {
             if (list.isEmpty()) return
             b.line("await nlExpectResponses(page, [")
             list.forEach { b.line("  $it,") }
             // action to complete: the requests are still reported as not observed, without waiting NL_WAIT_MS for them
             b.line(if (businessFrame()?.todo == true) "], NL_TODO_WAIT_MS);  // action à compléter : pas d'attente complète" else "]);")
-            list.clear()
+        }
+
+        /**
+         * NeoLoad GoToNext / Stop Virtual User: thrown up to nlVirtualUser (see [virtualUser]) through the steps of the
+         * transactions; never a `return`, which would only leave the step of the enclosing transaction.
+         */
+        fun flowJump(s: JavaScriptStep, flow: FlowJump) {
+            val name = s.name ?: "JavaScript"
+            mark("javascript", name)
+            val what = if (flow == FlowJump.GOTO_NEXT) "GoToNext" else "Stop Virtual User"
+            if (!api && unevaluated > 0) {
+                b.comment("NeoLoad $what « $name » non joué : la condition qui le contient n'est pas évaluée en mode navigateur")
+                warnings += "$what « $name » : non joué en mode navigateur (sous une condition non évaluée)"
+            } else {
+                if (!api) flushAll()
+                b.comment(when (flow) {
+                    FlowJump.GOTO_NEXT -> "NeoLoad GoToNext « $name » : la suite de l'itération n'est pas jouée (End après le dernier tour seulement)"
+                    FlowJump.STOP_VU -> "NeoLoad Stop Virtual User « $name » : l'End est joué, puis plus aucun tour"
+                    FlowJump.NEW_VU -> "NeoLoad Stop Virtual User « $name », nouvel utilisateur virtuel : l'End, puis l'Init au tour suivant"
+                })
+                val sentinel = when (flow) {
+                    FlowJump.GOTO_NEXT -> "NL_GOTO_NEXT"
+                    FlowJump.STOP_VU -> "NL_STOP_VU"
+                    FlowJump.NEW_VU -> "NL_NEW_VU"
+                }
+                b.line("throw nlJump($sentinel, ${str(name)});")
+            }
+            end()
         }
 
         // ------------------------------------------------------------------ requests

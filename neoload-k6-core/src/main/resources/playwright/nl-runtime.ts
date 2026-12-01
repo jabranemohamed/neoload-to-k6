@@ -86,13 +86,21 @@ function netLog(m: string, u: string, s: number, t: number, kind: string) {
   if (out) fs.appendFileSync(out, JSON.stringify({ m, u, s, t: Math.round(t), k: kind, step: currentStep }) + '\n');
 }
 
-/** A NeoLoad transaction / container: a Playwright step (+ a screenshot of the page in validation). */
+/**
+ * A NeoLoad transaction / container: a Playwright step (+ a screenshot of the page in validation). A NeoLoad GoToNext /
+ * Stop Virtual User thrown by its steps is not an error of the step: the step is closed normally, then the jump is
+ * thrown again, up to nlVirtualUser.
+ */
 export async function nlStep(name: string, body: () => Promise<void>, page?: any) {
+  let jump: unknown;
   await test.step(name, async () => {
     const previous = currentStep;
     currentStep = name;
     try {
       await body();
+    } catch (e) {
+      if (!nlFlow(e)) throw e;
+      jump = e;
     } finally {
       const dir = process.env.NL_SHOT_DIR;
       if (dir && page && !page.isClosed()) {
@@ -104,6 +112,71 @@ export async function nlStep(name: string, body: () => Promise<void>, page?: any
       currentStep = previous;
     }
   });
+  if (jump !== undefined) throw jump;
+}
+
+// ------------------------------------------------------------------ GoToNext / Stop Virtual User
+
+/**
+ * NeoLoad GoToNext / Stop Virtual User. Every transaction is the callback of a step (nlStep): a `return` would only leave
+ * that callback and the rest of the iteration would still be played. The jump is thrown instead (`throw nlJump(…)`),
+ * goes through the steps and the NeoLoad Try…Catch (`if (nlFlow(e)) throw e;`), and is caught by nlVirtualUser.
+ */
+export const NL_GOTO_NEXT = { nl: 'goto' };
+export const NL_STOP_VU = { nl: 'stopvu' };
+export const NL_NEW_VU = { nl: 'newvu' };
+
+/** True for a GoToNext / Stop Virtual User thrown by a step (not an error). */
+export function nlFlow(e: unknown): boolean {
+  return e === NL_GOTO_NEXT || e === NL_STOP_VU || e === NL_NEW_VU;
+}
+
+/** The jump of a NeoLoad GoToNext / Stop Virtual User step, noted in the log: `throw nlJump(NL_GOTO_NEXT, 'name');`. */
+export function nlJump(jump: object, name: string): object {
+  const what = jump === NL_GOTO_NEXT ? 'itération suivante (la suite des Actions n\'est pas jouée)'
+    : jump === NL_STOP_VU ? 'utilisateur virtuel arrêté (End joué, plus aucun tour)'
+    : 'nouvel utilisateur virtuel (End joué, puis Init au tour suivant)';
+  console.log(`[NeoLoad] « ${name} » (${currentStep}) : ${what}`);
+  return jump;
+}
+
+/** Runs [body]: a GoToNext / Stop Virtual User it throws is returned, any other exception goes on. */
+async function nlCatchJump(body: () => Promise<void>): Promise<unknown> {
+  try {
+    await body();
+    return undefined;
+  } catch (e) {
+    if (nlFlow(e)) return e;
+    throw e;
+  }
+}
+
+/**
+ * Life of the NeoLoad virtual user, for a User Path containing GoToNext / Stop Virtual User steps: the Init, NL_ITERATIONS
+ * rounds of the Actions, the End after the last round. A jump ends the section it is thrown in:
+ * - GoToNext: the rest of the Init / of the round / of the End is skipped (in the Init: the Actions are played);
+ * - Stop Virtual User: the End is played, then no more rounds (in the Init: no Actions at all);
+ * - Stop Virtual User « start a new virtual user »: the End is played, then the variables are reset and the Init is played
+ *   again before the next round (the cookies are kept, like the k6 script).
+ */
+export async function nlVirtualUser(vu: { init?: () => Promise<void>; actions: (it: number) => Promise<void>; end?: () => Promise<void> }) {
+  let fresh = true;
+  let ended = false;
+  const end = async () => { if (vu.end) await nlCatchJump(vu.end); ended = true; };
+  const newVu = () => { for (const k of Object.keys(ctx)) delete ctx[k]; fresh = true; };
+  for (let it = 0; it < NL_ITERATIONS; it++) {
+    ended = false;
+    if (fresh) {
+      fresh = false;
+      const j = vu.init ? await nlCatchJump(vu.init) : undefined;
+      if (j === NL_STOP_VU) { await end(); return; }
+      if (j === NL_NEW_VU) { await end(); newVu(); continue; }
+    }
+    const j = await nlCatchJump(() => vu.actions(it));
+    if (j === NL_STOP_VU) { await end(); return; }
+    if (j === NL_NEW_VU) { await end(); newVu(); }
+  }
+  if (!ended) await end();
 }
 
 /** NeoLoad delay / think time: played only with NL_THINK=1 (like NeoLoad's Check User Path). */

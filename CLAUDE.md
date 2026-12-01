@@ -466,6 +466,17 @@ statiques sans extracteur sont ignorées selon les options du Check User Path K6
 n'arrête pas le test (comme NeoLoad). **Exporter… / Exporter le projet Playwright…** : `package.json`,
 `playwright.config.ts`, `tests/*.spec.ts` + `*.api.spec.ts` + `nl-runtime.ts`, `data/`, README.
 
+**GoToNext / Stop Virtual User** (01/12/2026) : chaque transaction est le rappel d'un `nlStep`, donc l'ancien `return;`
+ne quittait que l'étape et les transactions suivantes étaient jouées. Le saut est levé (`throw nlJump(NL_GOTO_NEXT, '…')`),
+traverse les étapes (`nlStep` ferme son étape **sans erreur** puis relance) et les Try…Catch (`if (nlFlow(e)) throw e;`),
+et `nlVirtualUser({ init: nlInit, actions: nlActions, end: nlEnd })` (structure générée seulement si le parcours a un
+saut joué ; sinon le script ne change pas) joue l'End et les tours comme le k6 : GoToNext = suite de la section sautée
+(dans l'Init : les Actions sont jouées), End après le dernier tour ; Stop VU = End puis plus aucun tour (dans l'Init :
+pas d'Actions) ; nouveau VU = End, variables `ctx` remises à zéro, Init au tour suivant (cookies gardés, comme le k6).
+Mode navigateur : un saut sous un If / Switch / While (condition non évaluée) n'est pas joué (commentaire +
+avertissement) ; avant un saut joué, les requêtes attendues des étapes englobantes sont attendues. La couverture du
+Check User Path Playwright compte encore « non faites » les requêtes sautées.
+
 **Sans npm** (poste GRDF : pas de Node.js, `nodejs.org` et le CDN des navigateurs Playwright bloqués par Zscaler) :
 `tools/playwright-runtime/setup-from-neoload.ps1` prépare `~/.neotys/playwright-runtime` avec le `node.exe` et
 `playwright-core` du pilote Playwright de NeoLoad (`lib/driver-bundle-<v>.jar`) plus `@playwright/test` / `playwright` de
@@ -934,7 +945,7 @@ JAVA_HOME=/Library/Java/JavaVirtualMachines/jdk-21.jdk/Contents/Home \
 # 109 tests couvrent : Check User Path K6 en temps réel (CheckTimelineTest : lecture de la console, chronologie, non-joués, différence ; CheckUserPathLiveTest : instrumentation, export propre, événements reçus pendant un vrai run k6, Arrêter), proxy (config/proxy.env, lanceurs, lecture des proxys NeoLoad, vrai k6 via un mini proxy authentifié), conditions (littéral / nom de variable nu), parsers (YAML, XML natif, format collaboration team/, actions avancées SQL/Kafka/SAP, Try…Catch, scenario.xml, motifs de date),
 # Gherkin (feature française : Contexte, Plan du scénario, formulaires, redirections, télémétrie, Exemples, source map),
 # connexion SSO SAML (formulaire postType 1 rejoué depuis ses paramètres, entités HTML numériques, en-tête Cookie variabilisé, redirection par refererUid ; vrai k6 + serveur local),
-# GoToNext / Stop VU / nouveau VU et catch des Try après une erreur JS ou SQL (FlowJumpTest : vrai k6 + serveur local, xk6-sql remplacé par un faux module, chronologie du Check User Path K6),
+# GoToNext / Stop VU / nouveau VU et catch des Try après une erreur JS ou SQL (FlowJumpTest : vrai k6 + serveur local, xk6-sql remplacé par un faux module, chronologie du Check User Path K6 ; en Playwright : PlaywrightFlowJumpTest, vrai Playwright),
 # générateurs (HTTP, Kafka SASL/Avro, SQL, SAP GUI, scénarios Runtime), audit des variables, optimiseur, pipeline, LiveConverter/source map/protocoles,
 # comparaison NeoLoad ↔ k6 (appariement par uid, médianes, connexion/TLS), Playwright (génération + rejeu réel), WebSocket (serveur WS local + vrai k6)
 # SapGeneratorTest rejoue un script SAP en simulation et fait un Check User Path K6 SAP si K6_SAPGUI=<k6 construit avec xk6-sapgui>
