@@ -65,6 +65,7 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
         val neoloadMaxVus: Int,
         /** Base URLs the run sends requests to. */
         val targets: List<String>,
+        /** One (metric, condition) pair per k6 threshold: `'http_req_duration': ['p(95)<500', 'avg<200']` gives two. */
         val thresholds: List<Pair<String, String>>,
         val warnings: List<String>,
     )
@@ -73,6 +74,11 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
     data class GroupStat(val name: String, val count: Long, val errors: Long, val avgMs: Double, val p95Ms: Double, val maxMs: Double)
     data class PopulationStat(val population: String, val key: String, val iterations: Long, val requests: Long, val errors: Long)
     data class ErrorStat(val request: String, val status: Int, val error: String?, val count: Long)
+    /**
+     * State of one k6 threshold ([conditions] = its expression, `p(95)<500`; results saved before the fix hold
+     * every condition of the metric, comma separated, with the state of the metric). [failed]: true = crossed,
+     * null = not known yet. See [thresholdState] for where the state comes from.
+     */
     data class ThresholdStat(val metric: String, val conditions: String, val failed: Boolean?)
 
     enum class State { PREPARING, RUNNING, STOPPING, FINISHED, FAILED }
@@ -180,6 +186,8 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
         private val http: HttpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(2)).build()
         private val port = ServerSocket(0).use { it.localPort }
         private val jsonOut = prepared.workDir.resolve("k6-run.json")
+        /** End-of-test summary (`--summary-export`): the only place where k6 gives the result of each threshold. */
+        private val summaryOut = prepared.workDir.resolve("k6-summary.json")
         private val lock = Any()
         private lateinit var process: Process
         private val started = System.currentTimeMillis()
@@ -200,7 +208,11 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
         @Volatile private var p95 = 0.0
         @Volatile private var errorRate = 0.0
         @Volatile private var iterations = 0L
+        /** REST API, per metric (sub-metrics `http_req_duration{group:::x}` included): thresholds crossed, last values. */
         @Volatile private var tainted: Map<String, Boolean?> = emptyMap()
+        @Volatile private var samples: Map<String, JsonNode> = emptyMap()
+        /** Metric → threshold → crossed, read from [summaryOut] once k6 has ended. */
+        @Volatile private var finalThresholds: Map<String, Map<String, Boolean>> = emptyMap()
 
         private val points = mutableListOf<Point>()
         private val groups = linkedMapOf<String, Agg>()
@@ -218,7 +230,8 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
             val binary = K6Validator.binaryFor(scriptsText(), options.k6Binary)
             if (binary != options.k6Binary) onLog("# Scénario SAP GUI : binaire k6 avec xk6-sapgui utilisé : $binary")
             val cmd = mutableListOf(binary, "run", "--no-color", "--no-usage-report",
-                "--address", "localhost:$port", "--out", "json=$jsonOut")
+                "--address", "localhost:$port", "--out", "json=$jsonOut", "--summary-export", summaryOut.toString())
+            Files.deleteIfExists(summaryOut)
             options.env.forEach { (k, v) -> cmd += listOf("--env", "$k=$v") }
             cmd += prepared.scenarioFile.toString()
             command = cmd.toList()
@@ -227,6 +240,8 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
             onLog(shown)
             val pb = ProcessBuilder(cmd).directory(prepared.scenarioFile.parent.toFile()).redirectErrorStream(true)
             pb.environment()["K6_NO_USAGE_REPORT"] = "true"
+            // the new machine-readable summary has no per-threshold result (k6 2.4): keep the legacy export
+            pb.environment().remove("K6_NEW_MACHINE_READABLE_SUMMARY")
             if (options.webDashboard) pb.environment()["K6_WEB_DASHBOARD"] = "true"
             // passwords typed in NeoLoad (password variables): environment of k6 only, never the command line
             pb.environment().putAll(SessionSecrets.environment())
@@ -270,6 +285,9 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
             }
             process.waitFor(5, TimeUnit.SECONDS)
             runCatching { readJson() }
+            finalThresholds = runCatching {
+                if (Files.exists(summaryOut)) summaryThresholds(Files.readString(summaryOut)) else emptyMap()
+            }.getOrDefault(emptyMap())
             endedAt = System.currentTimeMillis()
             vus = 0
             exitCode = process.exitValue()
@@ -308,11 +326,13 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
             get("/v1/status")?.path("data")?.path("attributes")?.let { vus = it.path("vus").asInt(vus) }
             val metrics = get("/v1/metrics")?.path("data") ?: return
             val t = mutableMapOf<String, Boolean?>()
+            val values = mutableMapOf<String, JsonNode>()
             for (m in metrics) {
                 val id = m.path("id").asText()
                 val a = m.path("attributes")
                 val sample = a.path("sample")
                 t[id] = if (a.path("tainted").isNull || a.path("tainted").isMissingNode) null else a.path("tainted").asBoolean()
+                values[id] = sample
                 when (id) {
                     "http_reqs" -> { requests = sample.path("count").asLong(); rps = sample.path("rate").asDouble() }
                     "http_req_duration" -> { avg = sample.path("avg").asDouble(); p95 = sample.path("p(95)").asDouble() }
@@ -322,6 +342,7 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
                 }
             }
             tainted = t
+            samples = values
         }
 
         /** Reads the lines appended to the JSON output since the last call. */
@@ -448,7 +469,10 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
                     PopulationStat(pop, key, c[0], c[1], c[2])
                 } + populations.filterKeys { it !in keyToPop && it.isNotEmpty() }.map { (k, c) -> PopulationStat(k, k, c[0], c[1], c[2]) },
                 errors = errors.entries.sortedByDescending { it.value }.map { (k, v) -> ErrorStat(k.first, k.second, k.third, v) },
-                thresholds = prepared.thresholds.map { (m, c) -> ThresholdStat(m, c, tainted[m.substringBefore('{')]) },
+                thresholds = prepared.thresholds.let { all ->
+                    val perMetric = all.groupingBy { it.first }.eachCount()
+                    all.map { (m, c) -> ThresholdStat(m, c, thresholdState(m, c, perMetric[m] ?: 1, finalThresholds, tainted, samples)) }
+                },
                 exitCode = exitCode,
                 stoppedByUser = stoppedByUser,
                 stoppedAtMaxDuration = stoppedAtMax,
@@ -534,16 +558,159 @@ class K6ScenarioRunner(private val pipeline: ConversionPipeline = ConversionPipe
             return delay + d
         }
 
-        /** `'metric': ['cond', …]` entries of the `thresholds` block of a generated scenario file. */
+        /**
+         * The thresholds of the `thresholds` block of a generated scenario file, one (metric, condition) pair per
+         * threshold: `'http_req_duration': ['p(95)<500', 'avg<200']` gives two pairs. Metric names may hold braces
+         * and spaces (`'http_req_duration{group:::01 - Home}'`). A metric written twice keeps its last array, as in
+         * JavaScript (k6 only sees that one).
+         */
         @JvmStatic
         fun thresholdsOf(content: String): List<Pair<String, String>> {
-            val start = content.indexOf("thresholds:")
-            if (start < 0) return emptyList()
-            val block = content.substring(start, content.indexOf("}", start).let { if (it < 0) content.length else it })
-            return Regex("""['"]?([\w{}:.,=\-]+)['"]?\s*:\s*\[([^\]]*)]""").findAll(block)
-                .map { it.groupValues[1] to it.groupValues[2].replace("'", "").replace("\"", "").trim() }
-                .filter { it.first != "thresholds" }
-                .toList()
+            val start = Regex("""\bthresholds\s*:\s*\{""").find(content) ?: return emptyList()
+            val body = content.substring(start.range.last + 1, closing(content, start.range.last, '{', '}'))
+            val out = linkedMapOf<String, List<String>>()
+            var i = 0
+            while (i < body.length) {
+                val c = body[i]
+                when {
+                    c.isWhitespace() || c == ',' -> i++
+                    c == '/' && body.startsWith("//", i) -> i = body.indexOf('\n', i).let { if (it < 0) body.length else it }
+                    else -> {
+                        val (metric, afterKey) = if (c == '\'' || c == '"') {
+                            val end = stringEnd(body, i)
+                            unquote(body.substring(i, end)) to end
+                        } else {
+                            val end = (i until body.length).firstOrNull { !(body[it].isLetterOrDigit() || body[it] == '_' || body[it] == '$') } ?: body.length
+                            body.substring(i, end) to end
+                        }
+                        val colon = body.indexOf(':', afterKey).takeIf { it >= 0 } ?: break
+                        val open = (colon + 1 until body.length).firstOrNull { !body[it].isWhitespace() } ?: break
+                        if (body[open] != '[' || metric.isEmpty()) break // not a generated block: stop rather than guess
+                        val close = closing(body, open, '[', ']')
+                        out[metric] = conditionsOf(body.substring(open + 1, close)) // JS: last value, first position
+                        i = close + 1
+                    }
+                }
+            }
+            return out.flatMap { (metric, conditions) -> conditions.map { metric to it } }
+        }
+
+        /** Expressions of a threshold array: `'p(95)<500'`, or `{ threshold: 'p(95)<500', abortOnFail: true }`. */
+        private fun conditionsOf(array: String): List<String> {
+            val out = mutableListOf<String>()
+            var i = 0
+            while (i < array.length) {
+                when (array[i]) {
+                    '\'', '"' -> { val end = stringEnd(array, i); out += unquote(array.substring(i, end)); i = end }
+                    '{' -> {
+                        val end = closing(array, i, '{', '}')
+                        Regex("""\bthreshold\s*:\s*(['"])((?:\\.|(?!\1).)*)\1""").find(array.substring(i, end))?.let { out += it.groupValues[2] }
+                        i = end + 1
+                    }
+                    else -> i++
+                }
+            }
+            return out
+        }
+
+        /** Index just after the JS string literal starting at [start]. */
+        private fun stringEnd(s: String, start: Int): Int {
+            var i = start + 1
+            while (i < s.length && s[i] != s[start]) i += if (s[i] == '\\') 2 else 1
+            return (i + 1).coerceAtMost(s.length)
+        }
+
+        private fun unquote(literal: String): String =
+            literal.substring(1, (literal.length - 1).coerceAtLeast(1)).replace(Regex("""\\(.)"""), "$1")
+
+        /** Index of the [close] matching the [open] at [from] (strings skipped), or the end of [s]. */
+        private fun closing(s: String, from: Int, open: Char, close: Char): Int {
+            var depth = 0
+            var i = from
+            while (i < s.length) {
+                when (s[i]) {
+                    '\'', '"', '`' -> { i = stringEnd(s, i); continue }
+                    open -> depth++
+                    close -> if (--depth == 0) return i
+                }
+                i++
+            }
+            return s.length
+        }
+
+        /**
+         * Result of each threshold in a `--summary-export` file: metric → threshold → crossed. k6 writes
+         * `"thresholds": { "p(95)<500": false, "avg<200": true }` (true = crossed) under each metric, sub-metrics
+         * included (`http_req_duration{group:::01 - Home}`); the `{ "ok": … }` form of `handleSummary` data is read too.
+         */
+        @JvmStatic
+        fun summaryThresholds(json: String): Map<String, Map<String, Boolean>> {
+            val metrics = ObjectMapper().readTree(json).path("metrics")
+            val out = linkedMapOf<String, Map<String, Boolean>>()
+            metrics.fields().forEach { (metric, node) ->
+                val t = node.path("thresholds")
+                if (!t.isObject) return@forEach
+                val states = linkedMapOf<String, Boolean>()
+                t.fields().forEach { (condition, v) ->
+                    when {
+                        v.isBoolean -> states[condition] = v.asBoolean()
+                        v.path("ok").isBoolean -> states[condition] = !v.path("ok").asBoolean()
+                    }
+                }
+                if (states.isNotEmpty()) out[metric] = states
+            }
+            return out
+        }
+
+        /**
+         * State of the threshold [condition] of [metric] (true = crossed, null = not known), from the most precise
+         * source available:
+         * 1. the end-of-test result of this very threshold ([summary], `--summary-export`);
+         * 2. the `tainted` flag of the exact metric in the REST API ([tainted]; a sub-metric has its own): false means
+         *    that every threshold of the metric is respected, true is this threshold's state when it is alone;
+         * 3. the condition evaluated on the last values of the metric in the REST API ([samples]), when the metric has
+         *    several thresholds and some are crossed (k6 does not say which during the run);
+         * 4. that `tainted` flag anyway, then, if the metric is not in the REST API at all, the flag of its base metric.
+         */
+        @JvmStatic
+        fun thresholdState(
+            metric: String,
+            condition: String,
+            thresholdsOfMetric: Int,
+            summary: Map<String, Map<String, Boolean>>,
+            tainted: Map<String, Boolean?>,
+            samples: Map<String, JsonNode>,
+        ): Boolean? {
+            summary[metric]?.let { states ->
+                val key = condition.filterNot { it.isWhitespace() }
+                (states[condition] ?: states.entries.firstOrNull { it.key.filterNot(Char::isWhitespace) == key }?.value)?.let { return it }
+            }
+            val own = tainted[metric]
+            if (own == false) return false
+            if (own == true && thresholdsOfMetric <= 1) return true
+            evaluate(condition, samples[metric])?.let { return it }
+            if (own != null || metric in tainted) return own
+            return tainted[metric.substringBefore('{')]
+        }
+
+        /** [condition] (`p(95)<500`, `rate<0.01`, `count>0`) checked on a REST API sample: true = crossed, null = cannot tell. */
+        @JvmStatic
+        fun evaluate(condition: String, sample: JsonNode?): Boolean? {
+            if (sample == null || !sample.isObject) return null
+            val m = Regex("""^\s*(avg|min|max|med|count|rate|value|p\(\s*([\d.]+)\s*\))\s*(<=|>=|===|==|!=|<|>)\s*(-?[\d.]+(?:[eE][-+]?\d+)?)\s*$""")
+                .matchEntire(condition) ?: return null
+            val key = if (m.groupValues[2].isNotEmpty()) "p(${m.groupValues[2]})" else m.groupValues[1]
+            val value = sample.path(key).takeIf { it.isNumber }?.asDouble() ?: return null
+            val limit = m.groupValues[4].toDoubleOrNull() ?: return null
+            val ok = when (m.groupValues[3]) {
+                "<" -> value < limit
+                "<=" -> value <= limit
+                ">" -> value > limit
+                ">=" -> value >= limit
+                "!=" -> value != limit
+                else -> value == limit
+            }
+            return !ok
         }
 
         private fun targetsOf(project: NeoLoadProject, paths: List<String>): List<String> {
