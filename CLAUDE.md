@@ -284,7 +284,19 @@ code k6 dans l'onglet ; « Copier le rapport » copie le tableau en texte. Sur S
 
 Clic droit sur un parcours (arbre User Paths) ou menu **Actions K6 ▾ → Créer le script k6 avec Claude (corrélation)…** de l'onglet K6 → `K6ClaudeCorrelationDialog`
 (réglages, progression en direct, rapport). Moteur : `ai/ClaudeCorrelation.kt` (core), recherche de la commande :
-`ai/ClaudeCodeLocator.kt` (chemin réglable, `CLAUDE_CODE_PATH`, PATH, shell de connexion, emplacements macOS/Windows/npm).
+`ai/ClaudeCodeLocator.kt` (chemin réglable, `CLAUDE_CODE_PATH`, PATH, shell de connexion, emplacements macOS/Windows/npm,
+puis le **Claude Code de l'application Claude** : `%APPDATA%\Claude\claude-code\<version>\<hash>\claude.exe`, version la plus
+récente, ou le dossier `LocalCache` du paquet `Claude_*` ; c'est le seul Claude Code du poste GRDF, où l'application est
+déployée par le Portail d'Entreprise sans la ligne de commande). **Connexion** : l'application connecte seulement le Claude
+Code qu'elle lance ; lancé par NeoLoad, il utilise sa propre connexion (`~/.claude/.credentials.json`), absente ou expirée
+sur le poste GRDF (« Failed to authenticate: OAuth session expired »). « Tester » lit `claude auth status --json` (sans
+requête à Claude) et, si `loggedIn` est faux, affiche **Se connecter…** (`ClaudeCodeLocator.loginCommand` : console
+`claude auth login`, connexion dans le navigateur, une seule fois) ; « Lancer » et l'analyse des résultats le proposent aussi.
+**Modèle** : liste modifiable remplie par `ai/ClaudeCodeModels.kt` avec les modèles **autorisés au compte**, lus dans
+`~/.claude.json` (seulement `modelAccessCache` `entitled`, `orgModelDefaultCache`, `additionalModelOptionsCache` ; les
+variantes `-claude-ai` sont écartées), restreints par un `availableModels` des réglages gérés ou de `~/.claude/settings.json`,
+le défaut de l'organisation en premier (GRDF, 01/12/2026 : Sonnet 5.5 par défaut, Opus 5.5, Haiku 5.5, Haiku 4.5 ; Fable
+refusé) ; sans cache, les alias `sonnet` / `opus` / `haiku`. Vide = défaut de Claude Code.
 
 1. **Espace de travail** (`<tmp>/neoload-k6-claude/<parcours>/`) : export k6 du parcours en mode vérification (`nlTrace`),
    **sans corrélation** (`stripExtractors` retire tous les extracteurs) ou en gardant ceux de NeoLoad ; `script-initial.js`
@@ -611,11 +623,62 @@ d'une transaction : `K6RunResults.transactionSeries`). La fenêtre d'exécution 
 `K6ResultsPanel` : liste « Résultat k6 » (rafraîchie toutes les 2 s si un run est ajouté ou supprimé), Actualiser,
 Comparer…, HTML… (rapport autonome `K6RunResults.html` avec courbe SVG), Analyse IA (résultat converti en
 `ResultsData` et envoyé au plugin d'analyse via `AnalyzerLauncher.launchWithClaudeCode(ResultsData, …)`), Renommer…,
-Supprimer (confirmation, efface le dossier), Dossier ; onglets **Résumé** (verdict, raison, charge, options, cibles,
-indicateurs, 5 transactions les plus lentes, populations, seuils), **Valeurs** (table triable + export CSV),
+Supprimer (confirmation, efface le dossier), Dossier ; onglets **Résumé**, **Valeurs** (table triable + export CSV),
 **Graphiques** (`K6LineChart` : VU, requêtes/s, p95, moyenne, erreurs/s, tout le test ou une transaction),
 **Erreurs**, **Seuils (SLA)**, **Journal k6**, **Comparaison** (run de référence : par défaut le run précédent du même
 scénario ; Δ moyenne, p95, erreurs, débit ; écart de p95 par transaction, « nouvelle » / « absente »).
+
+**Résumé** (`K6ResultsPanel.summaryHtml`, HTML 3.2 d'un `JEditorPane` : tableaux colorés, pas de mise en page CSS) :
+1. bandeau de **verdict à trois états** (`Result.status`, titre `statusTitle`) : « ✔ Test réussi », « ⚠ Interrompu — résultats
+   partiels » (arrêt par l'utilisateur, ou aucune itération terminée : les temps ne couvrent que le début des parcours ;
+   « ⚠ Aucune itération terminée — résultats partiels » si le scénario a fini sans itération complète ; durée max atteinte
+   avec des itérations terminées = réussi), « ✖ Test en échec » (k6 en échec, seuil SLA dépassé ou code de sortie 99 ;
+   des erreurs HTTP sans SLA ne font pas échouer le test, comme dans NeoLoad) ; raison, horaires, scénario et charge (pic de
+   VU réellement atteint, lu dans la série par seconde, s'il est inférieur au prévu). Les compteurs de l'API REST de k6
+   (itérations, requêtes, taux d'erreur) sont lus une fois par seconde et ratent la dernière seconde avant la sortie de k6
+   (End dans `teardown()`, itération unique par VU) : `save` et les propriétés `finishedIterations`, `playedRequests`,
+   `failedRate`, `failedRequests` (qui corrigent aussi les anciens `result.json`) prennent les comptes de la sortie JSON
+   complète. Sous le titre, **« Peut-on se fier à ce run ? »** (`K6RunResults.trust`, notion distincte du statut) : Oui /
+   Oui, avec réserves / Pas encore (arrêté, ou aucune itération terminée) / Oui, et il signale un problème (seuil dépassé) /
+   Non (k6 en échec), avec sa raison, puis ses **trois axes** Exécution, Fiabilité des mesures (pages sous 20 mesures),
+   Performance (SLA) (seuils, erreurs « aucune erreur sur N requêtes ») ;
+2. six indicateurs (requêtes et débit, temps moyen, p95 et son seuil SLA, erreurs « N sur M », itérations terminées et
+   par VU, durée et durée max), colorés seulement quand la couleur a un sens ; puis, s'il existe un **run de référence**
+   comparable (`K6RunResults.reference` : run antérieur du même scénario, même % de charge, même nombre de VU, même option
+   think times, au moins une itération terminée, ni échec de k6 ni arrêt par l'utilisateur ; aussi le choix par défaut de
+   l'onglet Comparaison), une case par écart (`compare` : p95, temps moyen, erreurs, débit ; en couleur seulement si
+   |Δ| ≥ 30 % et ≥ 100 ms, ou ≥ 1 point d'erreurs, la règle de « Compare validation NL vs K6 » ; « n/d » si une valeur vaut
+   0 d'un seul côté) ;
+3. **constats** (`K6RunResults.notes`, testés par `K6RunResultsTest`), gravité Bloquant / À vérifier / Info, 3 visibles
+   puis « N autre(s) constat(s) — afficher » (lien `notes:all`), chacun avec un « Que faire » et un lien vers l'onglet qui le
+   montre : échec de k6, seuils dépassés (avec la **valeur mesurée**, `K6RunResults.measured` : avg / p(95) globaux,
+   `http_req_failed` rate, `http_reqs`, `iterations`, percentiles d'un seuil de groupe pris dans les stats de la page ;
+   aussi colonne « Valeur mesurée » de l'onglet Seuils), code 99, aucune requête, aucune itération terminée (explication
+   selon la fin du run), durée max atteinte, erreurs concentrées sur une requête (≥ 50 %), page beaucoup plus lente que les
+   autres (`isOutlier` : p95 ≥ 3 × la médiane des pages et ≥ 1 s), pages avec moins de `LOW_SAMPLES` (20) mesures ;
+4. mini-courbe VU + p95 (+ erreurs/s) : `K6LineChart` dessiné dans une image 2× (nette sur écran mis à l'échelle), servie
+   au `JEditorPane` par la propriété `imageCache` du document sous une URL `file:/k6-summary-chart-N.png` (pas d'hôte :
+   `URL.hashCode` ne fait pas de résolution DNS), redessinée quand l'onglet change de largeur ;
+5. **pages les plus lentes** (ce sont des p95 de `http_req_duration` par groupe k6 = page NeoLoad, pas des durées de
+   transaction) : « transaction › **fichier de la page** » puis, en gris, les transactions au-dessus et le dossier de l'URL
+   (coupé sur le dernier « / » : Swing coupe sinon les chemins sur « - » et « . »), Nb, moyenne, barre proportionnelle
+   (orange si page hors norme), « = max (n < 20) » sous le p95 quand il y a moins de 20 mesures (le p95 au rang le plus
+   proche est alors la valeur maximale), note « _1, _2 : NeoLoad numérote les pages de même nom » ; 6. erreurs principales
+   (3) ; 7. populations et conditions du run (cibles en étiquettes, seuils SLA avec valeur mesurée) ; 8. commande k6
+   (`commandLine`) et dossier du résultat ; 9. liens. Liens du HTML : `tab:<index>` ouvre un sous-onglet, `tx:<index>` les
+   courbes d'une transaction dans Graphiques, `notes:all` / `notes:less`.
+Barre du Résumé : **Copier le résumé** (HTML, tous les constats, sans liens, courbe écrite en PNG dans
+`%TEMP%\neoload-k6-summary\<id>.png`, plus le texte : `HtmlSelection`, **uniquement `fragmentHtmlFlavor` + `stringFlavor`** :
+avec `allHtmlFlavor` / `selectionHtmlFlavor`, Java sous Windows écrit le HTML sans l'en-tête CF_HTML et Outlook / Word /
+Teams l'ignorent), **Copier en texte** (`K6RunResults.summaryText`), **Imprimer…** (`printableFor` : page refaite hors écran
+à `PRINT_WIDTH` = 700 px, tous les constats, sans liens, courbe dans le cache d'images de ce panneau, imprimée par le
+`Printable` texte de Swing sur une page logique de cette largeur puis réduite au papier ; `JEditorPane.print` du panneau
+affiché coupait la courbe). « Pic atteint » (`loadText`) n'est pas un échec : `maxVus` est la somme des populations, qui
+peuvent ne pas se chevaucher ; les itérations par VU ne se divisent par le pic que si le run a été arrêté ou coupé.
+Le rapport HTML exporté (`html(r, ref)`) reprend le verdict, la confiance et ses axes, les constats, les valeurs mesurées,
+la comparaison au run de référence, les mêmes formats de nombres, la charge (`loadText`) et la commande (`commandLine`). Vérifier un rendu
+sans NeoLoad : `K6ResultsPanel.debugShow(dossier, résultats)` puis `printAll` du `JEditorPane` (fait avec le Java de
+NeoLoad, `jre\bin\java.exe`, pour ses polices).
 
 #### Canal de debug (sans piloter l'écran)
 
