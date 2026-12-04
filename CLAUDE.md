@@ -581,9 +581,11 @@ scénario dans la liste) est reprise dans l'onglet.
    `neoload-k6-run/<scénario>`), puis un fichier `scenarios/<scénario>-local-run.js` est généré à partir du scénario
    **réduit** (`K6ScenarioRunner.scale` : chaque nombre de VU × `loadPercent` %, au moins 1 VU), avec ou sans les SLA
    (thresholds) et les think times. Une confirmation liste la charge, la durée et les hôtes réellement visés ;
-2. `start` : `k6 run --address localhost:<port libre> --out json=k6-run.json` (+ `K6_WEB_DASHBOARD=true` en option).
+2. `start` : `k6 run --address localhost:<port libre> --out json=k6-run.json --summary-export k6-summary.json`
+   (+ `K6_WEB_DASHBOARD=true` en option).
    Chaque seconde, l'API REST de k6 donne VU, `http_reqs` (nombre, débit), `http_req_duration` (moyenne, p95),
-   `http_req_failed`, `iterations` et l'état des seuils (`tainted`) ; la sortie JSON, lue au fil de l'eau, donne la
+   `http_req_failed`, `iterations` et l'état des seuils (`tainted`, par métrique : voir « États des seuils » dans la
+   section Results) ; la sortie JSON, lue au fil de l'eau, donne la
    série par seconde (VU, requêtes/s, p95), les stats par transaction (`group`, réservoir de 5 000 valeurs pour le p95),
    par population (tag `scenario` = clé de la population) et les erreurs (`expected_response=false`) ;
 3. la **durée maximale** (option, 10 min par défaut) arrête le test via `PATCH /v1/status {stopped:true}` ; k6 termine
@@ -616,6 +618,21 @@ indicateurs, 5 transactions les plus lentes, populations, seuils), **Valeurs** (
 **Graphiques** (`K6LineChart` : VU, requêtes/s, p95, moyenne, erreurs/s, tout le test ou une transaction),
 **Erreurs**, **Seuils (SLA)**, **Journal k6**, **Comparaison** (run de référence : par défaut le run précédent du même
 scénario ; Δ moyenne, p95, erreurs, débit ; écart de p95 par transaction, « nouvelle » / « absente »).
+
+**États des seuils** (`ThresholdStat`, onglet Seuils (SLA), Résumé, fenêtre d'exécution) : **une ligne par seuil**
+(`'http_req_duration': ['p(95)<500', 'avg<200']` = deux lignes ; `K6ScenarioRunner.thresholdsOf` lit aussi les
+sous-métriques `http_req_duration{group:::01 - Home}`, et une clé écrite deux fois garde son dernier tableau comme k6).
+k6 2.4 ne donne l'état d'un seuil précis qu'**à la fin**, dans `--summary-export` (`metrics[m].thresholds`,
+`"avg<200": true` = dépassé, sous-métriques comprises ; le « new machine-readable summary » n'en a pas, d'où
+`K6_NEW_MACHINE_READABLE_SUMMARY` retiré de l'environnement) ; l'API REST (`/v1/metrics`) ne donne que `tainted` **par
+métrique** (une sous-métrique a le sien) : vrai dès qu'un seuil de la métrique est dépassé. `K6ScenarioRunner.thresholdState`
+prend donc, dans l'ordre : le résultat du seuil dans `k6-summary.json` (lu avant `K6RunResults.save`) ; `tainted` de la
+métrique exacte s'il tranche (faux = tous ses seuils respectés, vrai = l'état du seuil s'il est seul) ; pendant le run, la
+condition évaluée sur les dernières valeurs REST de la métrique (`evaluate` : `p(95)`, `avg`, `rate`, `count`…) ;
+`tainted` de la métrique ; enfin, si la métrique est absente de l'API, celui de la métrique de base. Les `result.json`
+enregistrés avant cette correction ont une ligne par métrique (conditions séparées par des virgules) avec l'état de la
+métrique de base : ils se relisent tels quels. Test : `K6ScenarioRunnerTest` (vrai k6, serveur local : deux seuils sur
+`http_req_duration` dont un dépassé, deux sous-métriques de transaction, `http_req_failed`).
 
 #### Canal de debug (sans piloter l'écran)
 
