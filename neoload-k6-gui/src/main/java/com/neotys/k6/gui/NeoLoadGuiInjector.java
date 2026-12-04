@@ -222,6 +222,18 @@ public class NeoLoadGuiInjector {
 
     private static void launchAnalyzerClaudeCode(String resultPath) {
         String claudePath = detectClaudeCode();
+        // launched by NeoLoad, Claude Code needs its own sign-in (the Claude application signs in only the one it runs)
+        com.neotys.k6.ai.ClaudeCodeLocator.AuthStatus auth = claudePath == null ? null : com.neotys.k6.ai.ClaudeCodeLocator.authStatus(claudePath);
+        if (auth != null && !auth.getLoggedIn()) {
+            int c = JOptionPane.showConfirmDialog(mainFrame, "Claude Code n'est pas connecté à votre compte Claude : l'analyse échouerait.\n"
+                    + "Ouvrir la connexion maintenant ? (une seule fois, dans le navigateur, puis relancez l'analyse)",
+                    "Analyse avec Claude", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (c == JOptionPane.YES_OPTION) {
+                try { new ProcessBuilder(com.neotys.k6.ai.ClaudeCodeLocator.loginCommand(claudePath)).start(); }
+                catch (Exception ex) { NeoLoadK6Agent.log("Claude Code login console not opened: " + ex); }
+            }
+            return;
+        }
         NeoLoadK6Agent.log("Launching Claude Code analyzer: " + resultPath);
         JDialog progress = new JDialog(mainFrame, "Chargement...", false);
         progress.setSize(350, 80);

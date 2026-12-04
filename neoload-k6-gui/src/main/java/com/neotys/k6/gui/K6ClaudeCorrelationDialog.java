@@ -40,7 +40,12 @@ class K6ClaudeCorrelationDialog extends JDialog {
     private final JComboBox<String> pathCombo = new JComboBox<>();
     private final JTextField claudeField = new JTextField(28);
     private final JLabel claudeStatus = new JLabel(" ");
-    private final JTextField modelField = new JTextField(16);
+    /** Models of the signed-in account (ClaudeCodeModels), editable: "" = the default model of Claude Code. */
+    private final JComboBox<String> modelCombo = new JComboBox<>(new String[]{""});
+    private final JLabel modelHint = new JLabel(" ");
+    private final JButton loginButton = new JButton("Se connecter…");
+    private final Map<String, String> modelLabels = new HashMap<>();
+    private String orgDefaultModel;
     private final JRadioButton fromScratch = new JRadioButton("Parcours sans corrélation", true);
     private final JRadioButton keepNeoLoad = new JRadioButton("Garder les extracteurs NeoLoad et compléter");
     private final JSpinner iterations = new JSpinner(new SpinnerNumberModel(5, 1, 20, 1));
@@ -148,17 +153,34 @@ class K6ClaudeCorrelationDialog extends JDialog {
         });
         cl.add(choose);
         JButton detect = new JButton("Tester");
+        detect.setToolTipText("Chercher Claude Code, sa version et vérifier qu'il est connecté à votre compte (sans requête à Claude)");
         detect.addActionListener(e -> detectClaude());
         cl.add(detect);
+        loginButton.setToolTipText("Ouvre une console « claude auth login » : connexion à votre compte Claude dans le navigateur (une seule fois)");
+        loginButton.addActionListener(e -> openLogin());
+        loginButton.setVisible(false);
+        cl.add(loginButton);
         c.gridx = 1; p.add(cl, c);
         y++;
         c.gridx = 1; c.gridy = y; p.add(claudeStatus, c);
         y++;
         c.gridx = 0; c.gridy = y; p.add(label("Modèle"), c);
         JPanel m = new JPanel(new FlowLayout(FlowLayout.LEFT, 6, 0));
-        modelField.setToolTipText("Vide = le modèle configuré dans Claude Code (compte GRDF). Ex. claude-opus-5-5, sonnet, opus.");
-        m.add(modelField);
-        m.add(new JLabel("<html><font color='#6e6e6e'>vide = celui de Claude Code</font></html>"));
+        modelCombo.setEditable(true);
+        modelCombo.setPrototypeDisplayValue("Sonnet 5.5 — claude-sonnet-5-5 (défaut de l'organisation)");
+        modelCombo.setToolTipText("Modèles autorisés pour votre compte Claude (lus dans la configuration de Claude Code). "
+                + "Vide = le modèle par défaut de Claude Code. Un autre nom ou alias (opus, sonnet…) peut être saisi.");
+        modelCombo.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object value, int index, boolean sel, boolean focus) {
+                super.getListCellRendererComponent(list, value, index, sel, focus);
+                String id = value == null ? "" : value.toString();
+                setText(modelText(id));
+                return this;
+            }
+        });
+        m.add(modelCombo);
+        m.add(modelHint);
         c.gridx = 1; p.add(m, c);
         y++;
         c.gridx = 0; c.gridy = y; p.add(label("Point de départ"), c);
@@ -206,18 +228,19 @@ class K6ClaudeCorrelationDialog extends JDialog {
 
     private void loadSettings() {
         claudeField.setText(PREFS.get("ai.claudePath", ""));
-        modelField.setText(PREFS.get("ai.model", ""));
+        modelCombo.setSelectedItem(PREFS.get("ai.model", ""));
         keepNeoLoad.setSelected(PREFS.getBoolean("ai.keepNeoLoad", false));
         fromScratch.setSelected(!keepNeoLoad.isSelected());
         iterations.setValue(PREFS.getInt("ai.iterations", 5));
         timeout.setValue(PREFS.getInt("ai.timeout", 30));
         mask.setSelected(PREFS.getBoolean("ai.mask", true));
         detectClaude();
+        loadModels();
     }
 
     private void saveSettings() {
         PREFS.put("ai.claudePath", claudeField.getText().trim());
-        PREFS.put("ai.model", modelField.getText().trim());
+        PREFS.put("ai.model", selectedModel());
         PREFS.putBoolean("ai.keepNeoLoad", keepNeoLoad.isSelected());
         PREFS.putInt("ai.iterations", (Integer) iterations.getValue());
         PREFS.putInt("ai.timeout", (Integer) timeout.getValue());
@@ -225,21 +248,53 @@ class K6ClaudeCorrelationDialog extends JDialog {
     }
 
     private String claudePath;
+    /** Claude Code is signed in (null: unknown, older Claude Code without `auth status`). */
+    private Boolean claudeLoggedIn;
 
     private void detectClaude() {
         claudeStatus.setText("Recherche de Claude Code…");
+        loginButton.setVisible(false);
         String configured = claudeField.getText().trim();
         new Thread(() -> {
             String path = ClaudeCodeLocator.find(configured);
             String version = path == null ? null : ClaudeCodeLocator.version(path);
+            // launched by NeoLoad, Claude Code needs its own sign-in (the Claude application signs in only the one it runs)
+            ClaudeCodeLocator.AuthStatus auth = version == null ? null : ClaudeCodeLocator.authStatus(path);
             SwingUtilities.invokeLater(() -> {
                 claudePath = version == null ? null : path;
-                if (path == null) claudeStatus.setText("<html><font color='#c62828'>✖ Claude Code introuvable : installez-le et connectez-vous "
-                        + "(commande <code>claude</code>), ou indiquez son chemin.</font></html>");
+                claudeLoggedIn = auth == null ? null : auth.getLoggedIn();
+                String where = path != null && ClaudeCodeLocator.isDesktopBundled(path) ? " · Claude Code de l'application Claude" : "";
+                if (path == null) claudeStatus.setText("<html><font color='#c62828'>✖ Claude Code introuvable : installez l'application Claude "
+                        + "(onglet Code) ou Claude Code, ou indiquez le chemin de <code>claude</code>.</font></html>");
                 else if (version == null) claudeStatus.setText("<html><font color='#c62828'>✖ " + esc(path) + " ne répond pas à --version</font></html>");
-                else claudeStatus.setText("<html><font color='#2e9650'>✔ " + esc(version) + "</font> <font color='#6e6e6e'>· " + esc(path) + "</font></html>");
+                else if (auth != null && !auth.getLoggedIn()) {
+                    claudeStatus.setText("<html><font color='#c62828'>✖ " + esc(version) + esc(where) + " · non connecté à votre compte Claude</font>"
+                            + "<br><font color='#6e6e6e'>Lancé par NeoLoad, Claude Code a besoin de sa propre connexion (une seule fois) : "
+                            + "cliquez « Se connecter… », connectez-vous dans le navigateur, puis « Tester ».</font></html>");
+                    loginButton.setVisible(true);
+                } else claudeStatus.setText("<html><font color='#2e9650'>✔ " + esc(version) + esc(where)
+                        + (auth != null ? " · connecté" + (auth.getMethod() != null ? " (" + esc(auth.getMethod()) + ")" : "") : "") + "</font>"
+                        + " <font color='#6e6e6e'>· " + esc(path) + "</font></html>");
+                claudeStatus.setToolTipText(path);
+                getContentPane().revalidate();
+                getContentPane().repaint();
+                // the list of models depends on the account Claude Code is signed in with
+                loadModels();
             });
         }, "K6-Claude-Detect").start();
+    }
+
+    /** Opens a console where the user signs Claude Code in to their account (`claude auth login`, browser). */
+    private void openLogin() {
+        if (claudePath == null) return;
+        try {
+            new ProcessBuilder(ClaudeCodeLocator.loginCommand(claudePath)).start();
+            claudeStatus.setText("<html><font color='#1e6ec8'>Connexion en cours dans la console et le navigateur : une fois connecté, "
+                    + "cliquez « Tester ».</font></html>");
+        } catch (Exception ex) {
+            JOptionPane.showMessageDialog(this, "Impossible d'ouvrir la console de connexion : " + ex.getMessage()
+                    + "\nDans un terminal, lancez : \"" + claudePath + "\" auth login", "Corrélation k6 avec Claude", JOptionPane.WARNING_MESSAGE);
+        }
     }
 
     private void loadUserPaths(String selected) {
@@ -275,8 +330,15 @@ class K6ClaudeCorrelationDialog extends JDialog {
         String userPath = (String) pathCombo.getSelectedItem();
         if (userPath == null || running != null) return;
         if (claudePath == null) {
-            JOptionPane.showMessageDialog(this, "Claude Code est introuvable. Installez-le, connectez-vous avec « claude », "
+            JOptionPane.showMessageDialog(this, "Claude Code est introuvable. Installez l'application Claude (onglet Code) ou Claude Code, "
                     + "puis cliquez « Tester ».", "Corrélation k6 avec Claude", JOptionPane.WARNING_MESSAGE);
+            return;
+        }
+        if (Boolean.FALSE.equals(claudeLoggedIn)) {
+            int c = JOptionPane.showConfirmDialog(this, "Claude Code n'est pas connecté à votre compte Claude : la corrélation échouerait "
+                    + "(« Failed to authenticate »).\nOuvrir la connexion maintenant ? (une seule fois, dans le navigateur, puis « Tester »)",
+                    "Corrélation k6 avec Claude", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE);
+            if (c == JOptionPane.YES_OPTION) openLogin();
             return;
         }
         K6CheckOptionsDialog.Options check = K6CheckOptionsDialog.Options.load();
@@ -295,7 +357,7 @@ class K6ClaudeCorrelationDialog extends JDialog {
             JOptionPane.showMessageDialog(this, "Commande de vérification introuvable : " + ex.getMessage());
             return;
         }
-        String model = modelField.getText().trim();
+        String model = selectedModel();
         ClaudeCorrelation.Options o = new ClaudeCorrelation.Options(claudePath, k6, verify, check.envMap(), model.isEmpty() ? null : model,
                 keepNeoLoad.isSelected(), (Integer) iterations.getValue(), mask.isSelected(), ((Integer) timeout.getValue()).longValue(),
                 check.proxyBlocking(this));
@@ -347,7 +409,59 @@ class K6ClaudeCorrelationDialog extends JDialog {
     }
 
     /** Debug channel: model used by Claude Code ("" = the one configured in Claude Code). */
-    void setModel(String model) { modelField.setText(model); }
+    void setModel(String model) { modelCombo.setSelectedItem(model == null ? "" : model.trim()); }
+
+    /** Model id given to Claude Code ("" = its default): the typed text, or the id of the chosen line. */
+    private String selectedModel() {
+        Object typed = modelCombo.isEditable() ? modelCombo.getEditor().getItem() : modelCombo.getSelectedItem();
+        String s = typed == null ? "" : typed.toString().trim();
+        // a label shown in the editor (« Sonnet 5.5 — claude-sonnet-5-5 ») is turned back into its id
+        int dash = s.lastIndexOf(" — ");
+        if (dash >= 0) s = s.substring(dash + 3).replaceAll("\\s*\\(.*\\)$", "").trim();
+        return s;
+    }
+
+    /** « Sonnet 5.5 — claude-sonnet-5-5 (défaut de l'organisation) », or « Défaut de Claude Code (…) » for "". */
+    private String modelText(String id) {
+        if (id.isEmpty()) {
+            String def = orgDefaultModel == null ? null : modelLabels.getOrDefault(orgDefaultModel, orgDefaultModel);
+            return "Défaut de Claude Code" + (def != null ? " (" + def + ")" : "");
+        }
+        String label = modelLabels.get(id);
+        if (label == null) return id;
+        return label + " — " + id + (id.equals(orgDefaultModel) ? " (défaut de l'organisation)" : "");
+    }
+
+    /** Fills the model list with the models of the signed-in account (read off the event thread). */
+    private void loadModels() {
+        new Thread(() -> {
+            com.neotys.k6.ai.ClaudeCodeModels.Available a;
+            try {
+                a = com.neotys.k6.ai.ClaudeCodeModels.available();
+            } catch (Throwable ex) {
+                NeoLoadK6Agent.log("Claude models not read: " + ex);
+                return;
+            }
+            final com.neotys.k6.ai.ClaudeCodeModels.Available av = a;
+            SwingUtilities.invokeLater(() -> {
+                String current = selectedModel();
+                orgDefaultModel = av.getOrgDefault();
+                modelLabels.clear();
+                DefaultComboBoxModel<String> model = new DefaultComboBoxModel<>();
+                model.addElement("");
+                for (com.neotys.k6.ai.ClaudeCodeModels.Model x : av.getModels()) {
+                    modelLabels.put(x.getId(), x.getLabel());
+                    model.addElement(x.getId());
+                }
+                if (!current.isEmpty() && model.getIndexOf(current) < 0) model.addElement(current);
+                modelCombo.setModel(model);
+                modelCombo.setSelectedItem(current);
+                modelHint.setText("<html><font color='#6e6e6e'>" + av.getModels().size() + " modèle(s) · " + esc(av.getSource())
+                        + (orgDefaultModel != null ? " · vide = " + esc(modelLabels.getOrDefault(orgDefaultModel, orgDefaultModel)) : "")
+                        + "</font></html>");
+            });
+        }, "K6-Claude-Models").start();
+    }
 
     void stopRun() {
         ClaudeCorrelation c = running;
